@@ -136,3 +136,34 @@ def test_complete_count_requires_matching_diagnostic(tmp_path):
     assert _verified_complete_count(tmp_path, "X", "R", "A", overall) == 1
     (scores / "X_ref_R_sim_A_nBiasScore.nc").unlink()
     assert _verified_complete_count(tmp_path, "X", "R", "A", overall) == ""
+
+
+@pytest.mark.parametrize("mode", ["independent", "common"])
+def test_score_heatmap_registered_for_cli_and_adapter(tmp_path, mode):
+    """New comparisons must pass CLI preflight and load their figure options."""
+    from openbench.cli.check import _config_findings
+    from openbench.config.adapter import build_fig_nml
+    from openbench.config.schema import (
+        ComparisonConfig,
+        EvaluationConfig,
+        OpenBenchConfig,
+        ProjectConfig,
+        ReferenceConfig,
+        SimulationEntry,
+    )
+
+    cfg = OpenBenchConfig(
+        project=ProjectConfig(name="score_heatmap", output_dir=str(tmp_path), years=[2001, 2005]),
+        evaluation=EvaluationConfig(variables=["Inundation_Fraction"]),
+        reference=ReferenceConfig(sources={"Inundation_Fraction": "GIEMS_MC_LowRes"}),
+        simulation={"A": SimulationEntry(model="CoLM2024", root_dir=str(tmp_path))},
+        scores=["nBiasScore"],
+        comparison=ComparisonConfig(enabled=True, items=["HeatMap", "Score_HeatMap"], score_heatmap_mode=mode),
+    )
+    errors, _ = _config_findings(cfg)
+    assert not errors, errors
+
+    figures = build_fig_nml()["Comparison"]
+    assert "HeatMap" in figures
+    assert figures["Score_HeatMap"]["saving_format"] == "png"
+    assert figures["Score_HeatMap"]["dpi"] == 150
