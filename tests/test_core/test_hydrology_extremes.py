@@ -8,7 +8,7 @@ import pytest
 import xarray as xr
 
 from openbench.cli._metric_guidance import metric_score_errors
-from openbench.core._hydrology_extreme_metrics import inundation_spatial_csi
+from openbench.core._hydrology_extreme_metrics import inundation_spatial_csi, peak_timing_stats
 from openbench.core.metrics import metrics
 from openbench.core.registry import METRIC_LABELS, METRICS_ITEMS
 
@@ -58,6 +58,20 @@ def test_missing_flood_peak_and_monthly_means_are_not_perfect_scores():
     months = pd.date_range("2001-01-01", periods=36, freq="MS")
     values = xr.DataArray(np.arange(36), dims=("time",), coords={"time": months})
     assert np.isnan(float(evaluator.PeakTimingError(values, values)))
+
+
+@pytest.mark.parametrize("unit", ["s", "ms", "us", "ns"])
+def test_peak_timing_uses_days_for_all_datetime_precisions(monkeypatch, unit):
+    observed = np.zeros(90)
+    simulated = np.zeros(90)
+    observed[[12, 45, 78]] = [12, 15, 18]
+    simulated[[14, 43]] = [13, 16]
+    sim, obs = daily(simulated), daily(observed)
+    original_to_datetime = pd.to_datetime
+    monkeypatch.setattr(pd, "to_datetime", lambda values: original_to_datetime(values).as_unit(unit))
+    error, rate = peak_timing_stats(sim, obs)
+    assert float(error) == pytest.approx(2.0)
+    assert float(rate) == pytest.approx(2 / 3)
 
 
 def test_temporal_csi_masks_never_wet_and_invalid_fractions():

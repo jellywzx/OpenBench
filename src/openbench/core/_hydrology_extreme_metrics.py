@@ -105,7 +105,8 @@ def peak_timing_stats(
         raise ValueError("PeakTimingError requires a time coordinate")
     try:
         dates = pd.to_datetime(sim.time.values)
-        day_values = dates.asi8.astype("float64") / (86400.0 * 1e9)
+        # Timedelta division respects datetime precision (s, ms, us or ns).
+        day_values = np.asarray((dates - pd.Timestamp("1970-01-01")) / pd.Timedelta(days=1), dtype=float)
     except (TypeError, ValueError) as exc:
         raise ValueError("PeakTimingError requires Gregorian-compatible datetimes") from exc
 

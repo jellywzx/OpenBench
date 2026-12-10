@@ -100,7 +100,7 @@ source .venv/bin/activate  # Windows: .venv\Scripts\activate
 python -m pip install --upgrade pip
 ```
 
-The current release is **3.0.9**.
+The current release is **3.1.2**.
 
 Install from PyPI:
 
@@ -122,7 +122,7 @@ pip install "colm-openbench[all]"
 Upgrade an existing installation to the latest release:
 
 ```bash
-python -m pip install --upgrade "colm-openbench==3.0.9"
+python -m pip install --upgrade "colm-openbench==3.1.2"
 openbench --version
 openbench smoke-test
 ```
@@ -167,7 +167,7 @@ post-release compatibility patches:
 ```bash
 conda create -n openbench-build --override-channels -c conda-forge python=3.12 conda-build
 conda run -n openbench-build conda build conda/ --python 3.12 --override-channels -c conda-forge --no-anaconda-upload --output-folder ./dist/conda
-conda create -n openbench-conda --override-channels -c ./dist/conda -c conda-forge colm-openbench=3.0.9
+conda create -n openbench-conda --override-channels -c ./dist/conda -c conda-forge colm-openbench=3.1.2
 conda run -n openbench-conda openbench smoke-test
 ```
 
@@ -332,6 +332,7 @@ statistics:
 |---|---|---|
 | `years` | `[start, end]` | Evaluation time window |
 | `lat_range` / `lon_range` | `[min, max]` | Spatial domain |
+| `streamflow_max_hii` | 0–10 / `null` (default) | Retain Streamflow stations whose human impact index is at or below this value |
 | `grid_res` | float (degrees) | Common grid the data is regridded to |
 | `num_cores` | int / `null` | Parallel workers (`null`/`0` → all CPUs) |
 | `time_alignment` | `intersection` (default) / `per_pair` / `strict` | How model & reference time windows are matched |
@@ -341,6 +342,11 @@ statistics:
 | `IGBP_groupby` / `PFT_groupby` / `climate_zone_groupby` | `false` | Per-class aggregation (see below) |
 | `generate_report` | `true` | Emit HTML report |
 | `station_plots` | `true` | One time-series figure per station; set `false` for large station sets |
+
+The Streamflow HII limit requires a consolidated station NetCDF with numeric
+`HII` on the station dimension. Stations with missing or invalid HII are
+excluded when the limit is enabled. In the GUI, enable **Streamflow HII
+maximum** under **General Settings → Spatial-Temporal Settings**.
 
 ### Advanced config helpers
 
