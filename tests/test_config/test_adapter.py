@@ -179,6 +179,7 @@ def test_adapter_declares_legacy_general_key_contract():
         "generate_report",
         "station_plots",
         "weight",
+        "score_heatmap_mode",
         "compare_tim_res",
         "compare_tzone",
         "compare_grid_res",

@@ -704,6 +704,21 @@ class ComparisonProcessing_only_drawing(metrics, scores, statistics_calculate):
             casedir, sim_nml, ref_nml, evaluation_items, scores, metrics, option
         )
 
+    def scenarios_Score_HeatMap_comparison(self, casedir, sim_nml, ref_nml, evaluation_items, scores, metrics, option):
+        from openbench.core._comparison_score_heatmap import output_path, redraw
+
+        _require_uncorrected_comparison_cache(ref_nml, evaluation_items)
+        mode = self.main_nml["general"].get("score_heatmap_mode", "independent")
+        for item in evaluation_items:
+            sims = sim_nml["general"][f"{item}_sim_source"]
+            refs = ref_nml["general"][f"{item}_ref_source"]
+            sims = sims if isinstance(sims, list) else [sims]
+            refs = refs if isinstance(refs, list) else [refs]
+            for ref in refs:
+                for kind in _comparison_sim_groups(item, sims, ref, sim_nml, ref_nml):
+                    path = output_path(casedir, item, ref, kind, mode)
+                    redraw(_require_only_drawing_file(str(path), producer="comparison"), option)
+
     def scenarios_HeatMap_comparison(self, casedir, sim_nml, ref_nml, evaluation_items, scores, metrics, option):
         _require_uncorrected_comparison_cache(ref_nml, evaluation_items)
         try:

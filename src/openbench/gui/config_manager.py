@@ -389,6 +389,7 @@ class ConfigManager:
             "strict_reference": bool(project.get("strict_reference", False)),
             "evaluation": True,
             "comparison": bool((config.get("comparison") or {}).get("enabled", False)),
+            "score_heatmap_mode": (config.get("comparison") or {}).get("score_heatmap_mode", "independent"),
             "statistics": bool((config.get("statistics") or {}).get("enabled", False)),
             "debug_mode": project.get("debug_mode", False),
             "only_drawing": project.get("only_drawing", False),
@@ -1180,7 +1181,11 @@ class ConfigManager:
         if general.get("comparison"):
             comp_items = [k for k, v in config.get("comparisons", {}).items() if v]
             if comp_items:
-                comparison = {"enabled": True, "items": comp_items}
+                comparison = {
+                    "enabled": True,
+                    "items": comp_items,
+                    "score_heatmap_mode": general.get("score_heatmap_mode", "independent"),
+                }
 
         stats_section: Optional[Dict[str, Any]] = None
         if general.get("statistics"):

@@ -10,6 +10,7 @@ from openbench.core._comparison_diagrams import DiagramComparisonMixin
 from openbench.core._comparison_diff import DiffPlotComparisonMixin
 from openbench.core._comparison_distributions import DistributionComparisonMixin
 from openbench.core._comparison_heatmap import HeatMapComparisonMixin
+from openbench.core._comparison_score_heatmap import ScoreHeatMapComparisonMixin
 from openbench.core._comparison_parallel import ParallelCoordinatesComparisonMixin
 from openbench.core._comparison_portrait import PortraitComparisonMixin
 from openbench.core._comparison_relative import RelativeScoreComparisonMixin
@@ -60,6 +61,7 @@ class ComparisonProcessing(
     DistributionComparisonMixin,
     DiffPlotComparisonMixin,
     HeatMapComparisonMixin,
+    ScoreHeatMapComparisonMixin,
     ParallelCoordinatesComparisonMixin,
     PortraitComparisonMixin,
     RelativeScoreComparisonMixin,

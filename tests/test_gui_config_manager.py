@@ -707,3 +707,15 @@ def test_generate_config_yaml_transforms_project_output_parent_for_remote_previe
 
     assert transformed[0] == "/remote/output"
     assert data["project"]["output_dir"] == "/checked/remote/output"
+
+
+def test_score_heatmap_mode_survives_gui_config_roundtrip(tmp_path):
+    manager = ConfigManager()
+    config = _runnable_config(tmp_path)
+    config["general"].update(comparison=True, score_heatmap_mode="common")
+    config["comparisons"] = {"Score_HeatMap": True}
+    output = yaml.safe_load(manager.generate_config_yaml(config))
+    assert output["comparison"]["score_heatmap_mode"] == "common"
+    gui = manager.unified_to_gui_config(output)
+    assert gui["general"]["score_heatmap_mode"] == "common"
+    assert gui["comparisons"]["Score_HeatMap"]

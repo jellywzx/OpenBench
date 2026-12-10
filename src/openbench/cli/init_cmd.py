@@ -48,6 +48,7 @@ COMPARISON_OPTIONS = [
     "Portrait_Plot_seasonal",
     "Ridgeline_Plot",
     "HeatMap",
+    "Score_HeatMap",
     "Kernel_Density_Estimate",
     "Diff_Plot",
     "Diff_Kernel_Density_Estimate",

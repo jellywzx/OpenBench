@@ -704,3 +704,11 @@ Bundled third-party colormap resources keep their upstream terms: the vendored
 included NCL source license file.
 
 CoLM 水库向量输出与 ResOpsUS 的原生接入、ID 匹配和配置示例见 [水库评估说明](docs/manual/reservoir_evaluation.md)。
+
+The optional `Score_HeatMap` comparison summarizes selected scores by
+simulation and includes valid grid-cell or station counts in a companion CSV.
+Select it in `comparison.items`; set `comparison.score_heatmap_mode` to
+`independent` (default) or `common` to use each score's shared valid locations.
+Grid aggregation follows `project.weight`; station aggregation is unweighted.
+The `complete_components_count` column is blank when diagnostic provenance
+cannot be established. Counts describe spatial locations, not time samples.

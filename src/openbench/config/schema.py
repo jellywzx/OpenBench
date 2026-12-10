@@ -156,6 +156,7 @@ class ComparisonConfig:
 
     enabled: bool = False  # Enable cross-simulation comparison phase
     items: Optional[list[str]] = None  # Figure types; omitted → ["Taylor_Diagram", "HeatMap"] (NOT all 14)
+    score_heatmap_mode: str = "independent"  # independent | common
 
 
 @dataclass

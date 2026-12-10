@@ -1206,10 +1206,14 @@ def _build_comparison(raw: Any) -> ComparisonConfig:
         raise ConfigError(f"'comparison' must be a mapping, got {type(raw).__name__}")
     _reject_unknown_keys(
         raw,
-        {"enabled", "items", "tim_res", "grid_res", "timezone", "weight"},
+        {"enabled", "items", "tim_res", "grid_res", "timezone", "weight", "score_heatmap_mode"},
         "comparison",
     )
+    mode = raw.get("score_heatmap_mode", "independent")
+    if mode not in ("independent", "common"):
+        raise ConfigError("comparison.score_heatmap_mode must be independent or common")
     return ComparisonConfig(
+        score_heatmap_mode=mode,
         enabled=_validated_optional_bool(raw.get("enabled"), "comparison.enabled", default=False),
         items=_validated_optional_string_list(raw.get("items"), "comparison.items"),
     )

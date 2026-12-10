@@ -861,6 +861,7 @@ class PageGeneral(BasePage):
             "station_plots": self.cb_station_plots.isChecked(),
             "num_cores": self.num_cores_spin.value(),
             "weight": self.weight_combo.currentText().lower(),
+            "score_heatmap_mode": existing_general.get("score_heatmap_mode", "independent"),
             # Preserve runtime settings from PageRuntime
             "execution_mode": existing_general.get("execution_mode", "local"),
             "python_path": existing_general.get("python_path", ""),

@@ -3,6 +3,8 @@
 Comparisons selection page (conditional).
 """
 
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel
+
 from openbench.gui.pages.base_page import BasePage
 from openbench.gui.widgets import CheckboxGroup
 
@@ -18,6 +20,7 @@ COMPARISON_ITEMS = {
     ],
     "Plots": [
         "HeatMap",
+        "Score_HeatMap",
         "Kernel_Density_Estimate",
         "Diff_Plot",
         "Diff_Kernel_Density_Estimate",
@@ -48,6 +51,18 @@ class PageComparisons(BasePage):
         self.checkbox_group = CheckboxGroup(COMPARISON_ITEMS)
         self.checkbox_group.selection_changed.connect(self._on_selection_changed)
         self.content_layout.addWidget(self.checkbox_group)
+        mode_layout = QHBoxLayout()
+        mode_layout.addWidget(QLabel("Score heatmap support:"))
+        self.score_heatmap_mode = QComboBox()
+        self.score_heatmap_mode.addItems(["independent", "common"])
+        self.score_heatmap_mode.currentTextChanged.connect(self._on_mode_changed)
+        mode_layout.addWidget(self.score_heatmap_mode)
+        self.content_layout.addLayout(mode_layout)
+
+    def _on_mode_changed(self, value):
+        general = dict(self.controller.config.get("general", {}))
+        general["score_heatmap_mode"] = value
+        self.controller.update_section("general", general)
 
     def _on_selection_changed(self, selection):
         """Handle selection changes."""
@@ -57,6 +72,11 @@ class PageComparisons(BasePage):
         """Load from config."""
         comparisons = self.controller.config.get("comparisons", {})
         self.checkbox_group.set_selection(comparisons)
+        self.score_heatmap_mode.blockSignals(True)
+        self.score_heatmap_mode.setCurrentText(
+            self.controller.config.get("general", {}).get("score_heatmap_mode", "independent")
+        )
+        self.score_heatmap_mode.blockSignals(False)
 
     def save_to_config(self):
         """Save to config."""
