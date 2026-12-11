@@ -281,6 +281,106 @@ Failed writes may leave partial products with an incomplete manifest; no
 resume/cache integration is implemented yet. The product does not contain
 scoring-compatible paired area/fraction variable names or any scores.
 
+### Variable-level configuration preview (Task 07B)
+
+The legacy runtime still supports Grid and Station only. A draft native
+configuration can now be checked explicitly with Python:
+
+```python
+from openbench.config import load_config
+
+cfg = load_config("unitcatchment.yaml", allow_unitcatchment_preview=True)
+options = cfg.simulation["CTL"].variables["Inundation_Area"]["unitcatchment"]
+```
+
+Normal `load_config`, `openbench check`, `openbench run` and the legacy
+adapter refuse this configuration until a dedicated runner dispatch is
+implemented. The opt-in is a static schema check, not an execution flag
+or a physical-support confirmation. Use the standalone experimental
+area-match command for actual preprocessing in this stage.
+
+```yaml
+project:
+  name: native_area_preview
+  output_dir: ./output
+  years: [2001, 2005]
+  tim_res: Month
+  unified_mask: false
+  generate_report: false
+
+evaluation:
+  variables: [Inundation_Area]
+
+reference:
+  Inundation_Area: GIEMS_MC_ISW
+
+simulation:
+  CTL:
+    model: CoLM2024
+    root_dir: ./history
+    data_type: grid
+    variables:
+      Inundation_Area:
+        data_type: unitcatchment
+        unitcatchment:
+          mode: experimental_area_match
+          network_file: ./network.nc
+          history_glob: ./history/*_hist_unitcat_*.nc
+          history_frequency: day
+          overlap_area_unit: m2
+          overlap_unit_override_reason: "Legacy unit label; provenance unresolved"
+          grid_area_basis: cama_rgetarea
+          area_rtol: 0.001
+          start: "2001-07"
+          end: "2001-07"
+          references:
+            GIEMS_MC_ISW:
+              reference_file: ./reference.nc
+              fraction_var: inund_sat_wetland_frac
+              lat_name: latitude
+              lon_name: longitude
+              data_type: grid
+              tim_res: Month
+              denominator: full_geographic_grid_cell
+              allocation: uniform_within_cell
+
+metrics: []
+scores: []
+comparison:
+  enabled: false
+statistics:
+  enabled: false
+```
+
+The source-level data type remains grid/stn, and the built-in catalog is
+unchanged. Only the explicitly selected CoLM native `Inundation_Area`
+variable accepts the nested block. Other variable declarations keep their
+existing overrides, but mixed execution is not enabled. Native variable
+name/unit are fixed to `f_floodarea` / `m2`; the variable time resolution
+is derived from the declared day/month history frequency. Generic
+conversion, compute, fallback and grid/station selection options on the
+native variable are rejected rather than ignored.
+
+Each selected reference source has an explicit pair-specific grid/month
+binding; the source name is a label, not proof that the registry contains
+that dataset or that its scientific definition is valid. The two spatial
+assumptions are required and do not confirm physical support. Actual
+reference type, units, grid, history metadata and source provenance must
+still be checked during processing. Relative paths **inside the
+unitcatchment block** resolve against the main YAML directory, with
+environment variables and user home expanded; existing path rules for
+other variables are unchanged. The period defaults to January of the
+first project year through December of the last; an explicit month range
+must lie within those years. A legacy overlap-unit override, if supplied,
+requires m2 and a nonempty reason; the real file metadata determine
+whether that override is needed.
+
+For this preview require explicit empty metrics and scores, Month target,
+global bounds, UTC, no basin mask, no unified grid mask, no groupby,
+drawing-only, comparison, statistics or automatic report. These
+restrictions are temporary until separate task/output routing is
+implemented. No normal runner, cache, drawing or scoring path is enabled.
+
 ### Strict evaluation
 
 Only after confirming the source/target support definitions and history

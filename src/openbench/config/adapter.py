@@ -833,6 +833,11 @@ def simulation_file_layout(sim_entry, model_profile, var_name: str) -> dict[str,
     inline_variables = _canonical_variable_overlays(sim_entry.variables)
     inline_key = get_mapping_key_case_insensitive(inline_variables, var_name)
     inline_vars = inline_variables.get(inline_key, {}) if inline_key is not None else {}
+    # A config preview may be inspected per variable, but the UC history
+    # must never be handed to the existing rectangular/station file layout.
+    from openbench.config.loader import reject_unitcatchment_file_layout
+
+    reject_unitcatchment_file_layout(sim_entry, inline_vars)
     profile_variables = _canonical_variable_overlays(getattr(model_profile, "variables", None))
     profile_key = get_mapping_key_case_insensitive(profile_variables, var_name) if model_profile else None
     profile_var = profile_variables[profile_key] if profile_key is not None else None
@@ -875,10 +880,11 @@ def simulation_file_layout(sim_entry, model_profile, var_name: str) -> dict[str,
 
 def build_runner_config(cfg: OpenBenchConfig) -> RunnerConfig:
     """Build runner-facing config from OpenBenchConfig."""
-    from openbench.config.loader import ConfigError
+    from openbench.config.loader import ConfigError, reject_unintegrated_unitcatchment
     from openbench.config.resolver import derive_target_resolution_context
     from openbench.data.registry.manager import get_registry
 
+    reject_unintegrated_unitcatchment(cfg)
     basename = str(cfg.project.name)
     if not is_simple_project_name(basename):
         raise ConfigError("project.name must be a simple directory name, not a path.")

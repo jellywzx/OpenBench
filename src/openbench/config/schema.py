@@ -130,7 +130,9 @@ class SimulationEntry:
     prefix: Optional[str] = None  # File name prefix (e.g., "Case01_hist_")
     suffix: Optional[str] = None  # File name suffix
     fulllist: Optional[str] = None  # Station list CSV path (optional for stn sim; auto-scan may populate)
-    variables: Optional[dict[str, dict[str, Any]]] = None  # Per-variable overrides (varname, units, ...)
+    # Per-variable overrides. Experimental Unitcatchment is opt-in only at
+    # this level; loader validates its nested block in preview mode.
+    variables: Optional[dict[str, dict[str, Any]]] = None
 
 
 @dataclass
