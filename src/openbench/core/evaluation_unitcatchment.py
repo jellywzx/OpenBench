@@ -13,6 +13,7 @@ import xarray as xr
 
 from openbench.core.metrics import metrics, validated_pair
 from openbench.core.scores import scores
+from openbench.data.unitcatchment.alignment import canonicalize_native_dataset
 from openbench.data.unitcatchment.network import UnitCatchmentNetwork
 
 ITEMS = ("inundation_fraction", "inundation_area")
@@ -21,20 +22,14 @@ SCORE_WEIGHTS = {"nBiasScore": 1.0, "nRMSEScore": 2.0, "nPhaseScore": 1.0, "nIav
 
 
 def _check_dataset(ds: xr.Dataset, network: UnitCatchmentNetwork) -> xr.Dataset:
-    if ds.attrs.get("network_sha256") != network.fingerprint:
-        raise ValueError("Network fingerprint differs from the evaluated network")
-    for dim in ("time", "unitcatchment"):
-        if dim not in ds.coords or ds[dim].dims != (dim,) or not ds.get_index(dim).is_unique:
-            raise ValueError(f"Missing or non-unique {dim} coordinate")
-    if set(ds["unitcatchment"].values) != set(network.ids):
-        raise ValueError("Unit-catchment ID set differs from the evaluated network")
+    ds = canonicalize_native_dataset(ds, network)
     for name in ITEMS:
         if name not in ds or set(ds[name].dims) != {"time", "unitcatchment"}:
             raise ValueError(f"{name}: expected time and unitcatchment dimensions")
         expected = "1" if name == "inundation_fraction" else "m2"
         if ds[name].attrs.get("units") != expected:
             raise ValueError(f"{name}: expected units {expected}")
-    return ds.sel(unitcatchment=network.ids).sortby("time")
+    return ds
 
 
 def _score_one(s: xr.DataArray, o: xr.DataArray) -> xr.Dataset:

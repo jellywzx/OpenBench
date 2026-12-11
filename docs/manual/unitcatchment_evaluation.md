@@ -222,6 +222,65 @@ valid. The reader reports finite paired record counts and the nominal
 calendar duration they represent, not independently measured per-unit
 substep coverage. A missing record/value is not treated as dry.
 
+### Experimental area matching service (Task 07A)
+
+The new non-scoring service is reusable from Python without parsing CLI
+arguments or invoking the runner. The existing standalone modes and their
+scientific gates remain unchanged. The existing Grid/Station configuration
+and runner do not yet accept Unitcatchment.
+
+```python
+from openbench.data.unitcatchment.service import (
+    prepare_experimental_area_match,
+    write_experimental_area_match,
+)
+
+products = prepare_experimental_area_match(
+    network_file="/path/to/network.nc",
+    history_files=["/path/to/native_unitcat_2001-07.nc"],
+    reference_file="/path/to/reference.nc",
+    fraction_var="inund_sat_wetland_frac",
+    start="2001-07",
+    end="2001-07",
+    history_frequency="day",
+    overlap_area_unit="m2",
+    lat_name="latitude",
+    lon_name="longitude",
+    grid_area_basis="cama_rgetarea",
+    overlap_unit_override_reason="CaMa source supports m2; legacy units=1; provenance unresolved",
+)
+write_experimental_area_match(products, "./ucat_match_200107")
+```
+
+Omit the override for correctly labelled network weights. The caller must
+supply the actual history/network and choose a reference whose fractions
+can be interpreted on full geographic grid-cell support. Alternatively use
+the new explicit `--experimental-area-match` CLI mode with the same network,
+reference, history and period arguments shown in the strict evaluation
+example below, **without** `--confirm-support`. That flag is rejected in
+experimental mode. No scoring is performed.
+
+The service calls the existing native reader and reference-only aggregation.
+`match_experimental_area` can also match their already preprocessed products:
+it requires network fingerprint, unique identical ID sets, exact requested
+month starts, representative coordinates, area units, and matching support
+diagnostics. It restores canonical order rather than silently intersecting
+IDs or times. The resulting `matched_area.nc` preserves separate source
+areas in m2 and an explicit `paired_valid` flag. Numerical
+`area_support_eligible` and `touches_strict_column_excess` remain independent
+diagnostics, not pairing filters or confirmation of physical equivalence.
+The paired monthly totals are missing if no finite pair exists. Reference
+coverage and native complete-month count/seconds are retained; use
+`decode_timedelta=False` when reopening seconds variables.
+
+The output directory must be new. Five NetCDF products (network support,
+grid support, simulation, experimental reference, matched area) are written
+using OpenBench's shared atomic NetCDF helper. The JSON manifest is written
+atomically with status started, then complete only after all files succeed.
+Failed writes may leave partial products with an incomplete manifest; no
+resume/cache integration is implemented yet. The product does not contain
+scoring-compatible paired area/fraction variable names or any scores.
+
 ### Strict evaluation
 
 Only after confirming the source/target support definitions and history
@@ -264,6 +323,7 @@ evaluation, extend the dates only after the pilot is scientifically validated.
 | history_time_windows.csv | Verified history metadata and individual calendar windows |
 | history_monthly_coverage.csv | Count, endpoints and duration by requested calendar month |
 | simulation_monthly.nc | Monthly native area/fraction; finite record counts and nominal durations |
+| matched_area.nc | Experimental separate source areas, finite-pair mask, coverage and support flags; no scores |
 | reference_monthly.nc | Aggregated area/fraction, known area, valid area, coverage, flags |
 | scores_inundation_fraction.nc | Per-unit fraction metrics and score components |
 | scores_inundation_area.nc | Per-unit area metrics, errors in m2 |

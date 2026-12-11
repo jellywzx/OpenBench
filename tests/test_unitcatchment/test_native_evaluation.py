@@ -729,3 +729,203 @@ def test_bounded_slab_extraction_preserves_paired_slots_order_and_cf_masks(tmp_p
         assert set(call) == {"time"}
         assert isinstance(call["time"], slice)
         assert 0 < call["time"].stop - call["time"].start <= 2
+
+
+@pytest.fixture
+def experimental_match_inputs(tmp_path, network):
+    from openbench.data.unitcatchment.service import prepare_experimental_area_match
+
+    ref_path = tmp_path / "match_reference.nc"
+    hist_path = tmp_path / "match_history.nc"
+    ref = _reference_ds(network)
+    ref["isw"].values[0, 0, :2] = 0.0
+    ref["isw"].values[2] = np.nan
+    ref.to_netcdf(ref_path)
+    months = pd.date_range("2001-01-01", periods=3, freq="MS")
+    _history_ds(network, months, np.array([[0.0, 15.0, 1.0], [np.nan, 10.0, 0.0], [0.0, 0.0, 0.0]])).to_netcdf(
+        hist_path
+    )
+    kwargs = {
+        "network_file": tmp_path / "network.nc",
+        "history_files": [hist_path],
+        "reference_file": ref_path,
+        "fraction_var": "isw",
+        "start": "2001-01",
+        "end": "2001-03",
+        "history_frequency": "month",
+        "overlap_area_unit": "m2",
+    }
+    return kwargs, prepare_experimental_area_match(**kwargs)
+
+
+def test_experimental_match_service_matches_existing_readers(experimental_match_inputs, network, monkeypatch):
+    import openbench.core.evaluation_unitcatchment as evaluator
+    from openbench.data.unitcatchment.service import prepare_experimental_area_match
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Experimental matching must not call evaluation or scoring")
+
+    for name in ("evaluate_unitcatchment", "common_support_totals", "summarize_scores", "metrics", "scores"):
+        monkeypatch.setattr(evaluator, name, forbidden)
+    kwargs, _ = experimental_match_inputs
+    products = prepare_experimental_area_match(**kwargs)
+    sim = read_colm_history(
+        kwargs["history_files"], network, start=kwargs["start"], end=kwargs["end"], frequency="month"
+    )
+    ref = aggregate_reference(
+        kwargs["reference_file"],
+        network,
+        fraction_var="isw",
+        start=kwargs["start"],
+        end=kwargs["end"],
+        experimental_reference_only=True,
+    )
+    xr.testing.assert_identical(products.simulation, sim)
+    xr.testing.assert_identical(products.reference, ref)
+    matched = products.matched
+    np.testing.assert_array_equal(matched.paired_valid, [[1, 1, 1], [0, 0, 1], [0, 0, 0]])
+    np.testing.assert_array_equal(matched.area_support_eligible, [1, 1, 0])
+    np.testing.assert_array_equal(matched.paired_unit_count, [3, 1, 0])
+    np.testing.assert_allclose(matched.paired_simulation_area_total, [16, 0, np.nan], equal_nan=True)
+    np.testing.assert_allclose(matched.paired_reference_area_total, [17, 2, np.nan], equal_nan=True)
+    np.testing.assert_array_equal(matched.simulation_area, sim.inundation_area)
+    np.testing.assert_array_equal(matched.experimental_reference_area, ref.experimental_reference_area)
+    assert "inundation_fraction" not in matched
+    assert "inundation_area" not in matched
+    assert matched.attrs["scoring_performed"] == 0
+    assert matched.attrs["physical_support_user_confirmed"] == 0
+    assert products.summary["paired_unit_month_count"] == 4
+    assert products.summary["paired_unit_months_outside_strict_support"] == 2
+    assert products.summary["scoring_performed"] is False
+
+
+def test_experimental_match_reorders_ids_and_months(experimental_match_inputs, network):
+    from openbench.data.unitcatchment.service import match_experimental_area
+
+    _, p = experimental_match_inputs
+    sim = p.simulation.isel(unitcatchment=[2, 0, 1], time=[2, 0, 1])
+    ref = p.reference.isel(unitcatchment=[1, 2, 0], time=[1, 2, 0])
+    actual = match_experimental_area(sim, ref, network, start="2001-01", end="2001-03")
+    xr.testing.assert_identical(actual, p.matched)
+
+
+@pytest.mark.parametrize(
+    "problem,message",
+    [
+        ("network", "Network fingerprint"),
+        ("missing_id", "ID set differs"),
+        ("duplicate_id", "non-unique unitcatchment"),
+        ("other_id", "ID set differs"),
+        ("missing_month", "exact requested calendar-month"),
+        ("wrong_month", "exact requested calendar-month"),
+        ("duplicate_month", "non-unique time"),
+        ("wrong_unit", "expected units m2"),
+        ("wrong_mode", "experimental_reference_only"),
+        ("strict_variable", "experimental_reference_only"),
+        ("support", "Reference support diagnostic differs"),
+        ("coordinate", "representative coordinate"),
+        ("area_basis", "Reference support metadata differs"),
+        ("negative", "invalid area"),
+        ("infinite", "invalid area"),
+    ],
+)
+def test_experimental_match_rejects_incompatible_products(experimental_match_inputs, network, problem, message):
+    from openbench.data.unitcatchment.service import match_experimental_area
+
+    _, p = experimental_match_inputs
+    sim = p.simulation.copy(deep=True)
+    ref = p.reference.copy(deep=True)
+    if problem == "network":
+        ref.attrs["network_sha256"] = "other network"
+    elif problem == "missing_id":
+        ref = ref.isel(unitcatchment=slice(0, 2))
+    elif problem == "duplicate_id":
+        ref = ref.assign_coords(unitcatchment=[1, 1, 3])
+    elif problem == "other_id":
+        ref = ref.assign_coords(unitcatchment=[1, 2, 4])
+    elif problem == "missing_month":
+        sim = sim.isel(time=slice(0, 2))
+    elif problem == "wrong_month":
+        ref = ref.assign_coords(time=pd.date_range("2001-02-01", periods=3, freq="MS"))
+    elif problem == "duplicate_month":
+        sim = sim.assign_coords(time=sim.time.values[[0, 0, 2]])
+    elif problem == "wrong_unit":
+        ref.experimental_reference_area.attrs["units"] = "km2"
+    elif problem == "wrong_mode":
+        ref.attrs["evaluation_mode"] = "evaluation"
+    elif problem == "strict_variable":
+        ref["inundation_area"] = ref.experimental_reference_area
+    elif problem == "support":
+        ref["area_support_eligible"].values[2] = 1
+    elif problem == "coordinate":
+        sim = sim.assign_coords(representative_lat=("unitcatchment", [0.0, 0.0, 0.0]))
+    elif problem == "area_basis":
+        ref.attrs["grid_area_basis"] = "cama_rgetarea"
+    elif problem == "negative":
+        ref.experimental_reference_area.values[0, 0] = -1.0
+    elif problem == "infinite":
+        sim.inundation_area.values[0, 0] = np.inf
+    with pytest.raises(ValueError, match=message):
+        match_experimental_area(sim, ref, network, start="2001-01", end="2001-03")
+
+
+def test_experimental_match_cli_and_roundtrip(tmp_path, experimental_match_inputs):
+    pytest.importorskip("netCDF4")
+    import json
+
+    from openbench.data.unitcatchment.cli import main
+
+    kwargs, products = experimental_match_inputs
+    output = tmp_path / "match_output"
+    args = [
+        "--network", str(kwargs["network_file"]),
+        "--reference", str(kwargs["reference_file"]),
+        "--reference-var", kwargs["fraction_var"],
+        "--overlap-area-unit", "m2",
+        "--history-glob", str(kwargs["history_files"][0]),
+        "--history-frequency", "month",
+        "--start", kwargs["start"],
+        "--end", kwargs["end"],
+        "--experimental-area-match",
+        "--output-dir", str(output),
+    ]
+    with pytest.raises(SystemExit) as exc:
+        main([*args, "--confirm-support"])
+    assert exc.value.code == 2
+    assert not output.exists()
+    assert main(args) == 0
+    assert {p.name for p in output.iterdir()} == {
+        "summary.json",
+        "network_support.nc",
+        "grid_support.nc",
+        "simulation_monthly.nc",
+        "experimental_reference_monthly.nc",
+        "matched_area.nc",
+    }
+    summary = json.loads((output / "summary.json").read_text())
+    assert summary["status"] == "complete"
+    assert summary["scoring_performed"] is False
+    with xr.open_dataset(output / "matched_area.nc", decode_timedelta=False) as ds:
+        xr.testing.assert_identical(ds, products.matched)
+    with pytest.raises(SystemExit):
+        main(args)
+
+
+def test_experimental_match_failed_write_cannot_mark_complete(tmp_path, experimental_match_inputs, monkeypatch):
+    import json
+
+    import openbench.data.unitcatchment.service as service
+
+    _, products = experimental_match_inputs
+    output = tmp_path / "failed_match"
+
+    def fail_write(dataset, path, **kwargs):
+        if path.name == "matched_area.nc":
+            raise OSError("synthetic write failure")
+        path.touch()
+
+    monkeypatch.setattr(service, "write_netcdf_atomic", fail_write)
+    with pytest.raises(OSError, match="synthetic write failure"):
+        service.write_experimental_area_match(products, output)
+    assert json.loads((output / "summary.json").read_text())["status"] == "started"
+    assert not (output / "matched_area.nc").exists()

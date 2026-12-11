@@ -12,9 +12,9 @@ import xarray as xr
 
 from .aggregation import aggregate_reference
 from .colm_reader import read_colm_history
-from .mapping import grid_support_diagnostics, reference_on_input_grid, support_diagnostics
-from .network import GRID_AREA_BASES, read_colm_network
-from .temporal import audit_history_windows, check_fraction
+from .network import GRID_AREA_BASES
+from .service import prepare_experimental_area_match, prepare_spatial_inputs, write_experimental_area_match
+from .temporal import audit_history_windows
 
 
 def _write(ds: xr.Dataset, path: Path) -> None:
@@ -57,6 +57,11 @@ def _parser() -> argparse.ArgumentParser:
         "--experimental-reference-only",
         action="store_true",
         help="Estimate reference area on mapped support; no model history, fraction or scores",
+    )
+    mode.add_argument(
+        "--experimental-area-match",
+        action="store_true",
+        help="Match native and experimental reference areas without confirming support or scoring",
     )
     parser.add_argument(
         "--confirm-support",
@@ -127,6 +132,27 @@ def run(args: argparse.Namespace) -> dict:
         return _run_history_time_audit(args, output)
     if not all((args.network, args.overlap_area_unit, args.reference, args.reference_var)):
         raise ValueError("Spatial audit/preprocessing/evaluation requires network, area unit, reference and reference variable")
+    if getattr(args, "experimental_area_match", False):
+        if args.confirm_support:
+            raise ValueError("Experimental area match cannot confirm physical support")
+        if not all((args.history_glob, args.history_frequency, args.start, args.end)):
+            raise ValueError("Experimental area match requires history glob/frequency and start/end months")
+        products = prepare_experimental_area_match(
+            network_file=args.network,
+            history_files=sorted(glob.glob(args.history_glob)),
+            reference_file=args.reference,
+            fraction_var=args.reference_var,
+            start=args.start,
+            end=args.end,
+            history_frequency=args.history_frequency,
+            overlap_area_unit=args.overlap_area_unit,
+            lat_name=args.reference_lat,
+            lon_name=args.reference_lon,
+            grid_area_basis=args.grid_area_basis,
+            area_rtol=args.area_rtol,
+            overlap_unit_override_reason=args.overlap_unit_override_reason,
+        )
+        return write_experimental_area_match(products, output)
     experimental = args.experimental_reference_only
     if experimental:
         if args.confirm_support or args.history_glob or args.history_frequency:
@@ -138,24 +164,18 @@ def run(args: argparse.Namespace) -> dict:
             raise ValueError("Run --audit-only and verify physical support before using --confirm-support")
         if not all((args.history_glob, args.history_frequency, args.start, args.end)):
             raise ValueError("Evaluation requires history glob/frequency and start/end months")
-    network = read_colm_network(
-        args.network,
+    spatial = prepare_spatial_inputs(
+        network_file=args.network,
+        reference_file=args.reference,
+        fraction_var=args.reference_var,
         overlap_area_unit=args.overlap_area_unit,
+        lat_name=args.reference_lat,
+        lon_name=args.reference_lon,
         area_rtol=args.area_rtol,
         grid_area_basis=args.grid_area_basis,
         overlap_unit_override_reason=args.overlap_unit_override_reason,
     )
-    support = support_diagnostics(network, area_rtol=args.area_rtol)
-    grid_support = grid_support_diagnostics(network)
-    with xr.open_dataset(args.reference, mask_and_scale=True) as ds:
-        ref = reference_on_input_grid(
-            ds,
-            args.reference_var,
-            network,
-            lat_name=args.reference_lat,
-            lon_name=args.reference_lon,
-        )
-        check_fraction(ref)
+    network, support, grid_support = spatial.network, spatial.support, spatial.grid_support
     eligible = support["area_support_eligible"].values == 1
     summary = {
         "mode": "experimental_reference_only" if experimental else ("audit" if args.audit_only else "evaluation"),
