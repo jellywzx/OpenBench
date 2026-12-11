@@ -14,6 +14,7 @@ from openbench.data.unitcatchment.aggregation import aggregate_reference
 from openbench.data.unitcatchment.colm_reader import read_colm_history
 from openbench.data.unitcatchment.mapping import grid_support_diagnostics, support_diagnostics
 from openbench.data.unitcatchment.network import read_colm_network
+from openbench.data.unitcatchment.temporal import audit_history_windows
 
 
 def _network_ds():
@@ -62,18 +63,31 @@ def _history_ds(network, times, areas, frequency="month"):
     frac = data.copy()
     data[:, network.outlet_y, network.outlet_x] = areas
     frac[:, network.outlet_y, network.outlet_x] = areas / network.topo_area_m2
-    seconds = (
-        np.full(len(times), 86400.0)
-        if frequency == "day"
-        else pd.DatetimeIndex(times).days_in_month.to_numpy() * 86400.0
-    )
+    dates = pd.DatetimeIndex(times)
+    if frequency == "day":
+        starts = dates.normalize()
+        ends = starts + pd.Timedelta(days=1)
+        labels = starts + pd.Timedelta(hours=12)
+    else:
+        periods = dates.to_period("M")
+        starts = periods.to_timestamp()
+        ends = (periods + 1).to_timestamp()
+        # CoLM uses a fixed 15-day offset even for 28/29/31-day months.
+        labels = ends - pd.Timedelta(days=15)
+    seconds = (ends - starts).total_seconds()
+    end_minutes = (ends - pd.Timestamp("1900-01-01")) / pd.Timedelta(minutes=1)
     return xr.Dataset(
         {
             "f_floodarea": (("time", "lat_ucat", "lon_ucat"), data, {"units": "m^2"}),
             "f_floodfrc": (("time", "lat_ucat", "lon_ucat"), frac, {"units": "100%"}),
-            "history_window_seconds": ("time", seconds),
+            "history_window_seconds": ("time", seconds, {"units": "s"}),
+            "history_window_end_minutes": (
+                "time",
+                end_minutes,
+                {"units": "minutes since 1900-1-1 0:0:0"},
+            ),
         },
-        coords={"time": times, "lat_ucat": network.lat, "lon_ucat": network.lon},
+        coords={"time": labels, "lat_ucat": network.lat, "lon_ucat": network.lon},
     )
 
 
@@ -430,3 +444,137 @@ def test_cli_experimental_reference_only_is_not_scoring(tmp_path, network):
     with xr.open_dataset(output / "experimental_reference_monthly.nc") as ds:
         assert "experimental_reference_area" in ds
         assert "inundation_fraction" not in ds
+
+
+def test_daily_monthly_mean_leap_year_and_all_missing(tmp_path, network):
+    times = pd.date_range("2004-02-01", periods=29, freq="D")
+    # Nonconstant daily means: arithmetic mean of 0..28 is 14, not sum 406.
+    # Unit 2 is missing on every day. Unit 3 has a genuine dry month.
+    areas = np.column_stack((np.arange(29.0), np.full(29, np.nan), np.zeros(29)))
+    ds = _history_ds(network, times, areas, frequency="day")
+    first = tmp_path / "z_early.nc"
+    last = tmp_path / "a_late.nc"
+    ds.isel(time=slice(0, 13)).to_netcdf(first)
+    ds.isel(time=slice(13, None)).to_netcdf(last)
+    sim = read_colm_history([last, first], network, start="2004-02", end="2004-02", frequency="day")
+    np.testing.assert_allclose(sim["inundation_area"][0], [14, np.nan, 0], equal_nan=True)
+    np.testing.assert_allclose(sim["inundation_fraction"][0], [14 / 50, np.nan, 0], equal_nan=True)
+    np.testing.assert_array_equal(sim["history_valid_count"][0], [29, 0, 29])
+    np.testing.assert_array_equal(sim["history_valid_seconds"][0], [29 * 86400, 0, 29 * 86400])
+    assert int(sim["history_expected_seconds"][0]) == 29 * 86400
+    windows = audit_history_windows([last, first], start="2004-02", end="2004-02", frequency="day")
+    assert len(windows) == 29
+    assert windows.window_start.iloc[0] == pd.Timestamp("2004-02-01")
+    assert windows.window_end.iloc[-1] == pd.Timestamp("2004-03-01")
+
+
+def test_monthly_fixed_colm_labels_and_true_midpoints(tmp_path, network):
+    dates = pd.date_range("2004-01-01", periods=3, freq="MS")
+    areas = np.array([[5.0, 10.0, 0.0], [7.0, 20.0, 1.0], [9.0, 15.0, 0.0]])
+    ds = _history_ds(network, dates, areas)
+    # Mix the CoLM fixed-offset labels with a true February midpoint.
+    labels = ds.time.values.copy()
+    labels[1] = np.datetime64("2004-02-15T12:00")
+    ds = ds.assign_coords(time=labels)
+    path = tmp_path / "monthly.nc"
+    ds.to_netcdf(path)
+    sim = read_colm_history([path], network, start="2004-01", end="2004-03", frequency="month")
+    np.testing.assert_allclose(sim.inundation_area, areas)
+    np.testing.assert_array_equal(sim.history_expected_seconds, np.array([31, 29, 31]) * 86400)
+    windows = audit_history_windows([path], start="2004-01", end="2004-03", frequency="month")
+    assert windows.time_label.iloc[0] == pd.Timestamp("2004-01-17")
+    assert windows.time_label.iloc[1] == pd.Timestamp("2004-02-15T12:00")
+
+
+@pytest.mark.parametrize(
+    "problem, message",
+    [
+        ("missing_seconds", "required history window metadata missing"),
+        ("missing_end", "required history window metadata missing"),
+        ("wrong_units", "must be one-dimensional seconds"),
+        ("wrong_end_units", "must declare CF minutes"),
+        ("short_window", "not a complete calendar"),
+        ("shifted_window", "not the expected calendar boundary"),
+        ("bad_label", "does not match the verified CoLM window"),
+        ("cross_month", "not the expected calendar boundary"),
+        ("nan_seconds", "invalid elapsed seconds"),
+    ],
+)
+def test_invalid_window_metadata_is_rejected(tmp_path, network, problem, message):
+    dates = pd.date_range("2001-02-01", periods=28, freq="D")
+    areas = np.tile([5.0, 0.0, 1.0], (28, 1))
+    ds = _history_ds(network, dates, areas, frequency="day")
+    if problem == "missing_seconds":
+        ds = ds.drop_vars("history_window_seconds")
+    elif problem == "missing_end":
+        ds = ds.drop_vars("history_window_end_minutes")
+    elif problem == "wrong_units":
+        ds.history_window_seconds.attrs["units"] = "hours"
+    elif problem == "wrong_end_units":
+        ds.history_window_end_minutes.attrs["units"] = "s"
+    elif problem == "short_window":
+        ds.history_window_seconds.values[0] -= 60
+    elif problem == "shifted_window":
+        ds.history_window_end_minutes.values[0] += 60
+    elif problem == "bad_label":
+        labels = ds.time.values.copy()
+        labels[0] -= np.timedelta64(1, "h")
+        ds = ds.assign_coords(time=labels)
+    elif problem == "cross_month":
+        ds.history_window_end_minutes.values[-1] += 720
+    else:
+        ds.history_window_seconds.values[0] = np.nan
+    path = tmp_path / "bad_window.nc"
+    ds.to_netcdf(path)
+    with pytest.raises(ValueError, match=message):
+        audit_history_windows([path], start="2001-02", end="2001-02", frequency="day")
+    with pytest.raises(ValueError, match=message):
+        read_colm_history([path], network, start="2001-02", end="2001-02", frequency="day")
+
+
+def test_restart_overlap_and_gap_across_files(tmp_path, network):
+    dates = pd.date_range("2001-02-01", periods=28, freq="D")
+    ds = _history_ds(network, dates, np.tile([5.0, 0.0, 1.0], (28, 1)), frequency="day")
+    first = tmp_path / "first.nc"
+    second = tmp_path / "second.nc"
+    ds.isel(time=slice(0, 15)).to_netcdf(first)
+    ds.isel(time=slice(14, None)).to_netcdf(second)
+    with pytest.raises(ValueError, match="Duplicate/overlapping"):
+        audit_history_windows([first, second], start="2001-02", end="2001-02", frequency="day")
+    ds.isel(time=slice(16, None)).to_netcdf(second)
+    with pytest.raises(ValueError, match="Incomplete native calendar months"):
+        audit_history_windows([first, second], start="2001-02", end="2001-02", frequency="day")
+
+
+def test_cli_time_audit_needs_no_spatial_data_or_flood_values(tmp_path, network):
+    from openbench.data.unitcatchment.cli import main
+
+    dates = pd.date_range("2001-02-01", periods=28, freq="D")
+    ds = _history_ds(network, dates, np.zeros((28, 3)), frequency="day")
+    # Time audit must work without inundation values or even spatial axes.
+    ds = ds[["history_window_seconds", "history_window_end_minutes"]]
+    path = tmp_path / "time_only.nc"
+    ds.to_netcdf(path)
+    output = tmp_path / "time_audit"
+    args = [
+        "--history-time-audit",
+        "--history-glob",
+        str(path),
+        "--history-frequency",
+        "day",
+        "--start",
+        "2001-02",
+        "--end",
+        "2001-02",
+        "--output-dir",
+        str(output),
+    ]
+    assert main(args) == 0
+    assert {p.name for p in output.iterdir()} == {
+        "summary.json",
+        "history_time_windows.csv",
+        "history_monthly_coverage.csv",
+    }
+    monthly = pd.read_csv(output / "history_monthly_coverage.csv")
+    assert monthly.record_count.iloc[0] == 28
+    assert monthly.calendar_seconds.iloc[0] == 28 * 86400

@@ -42,11 +42,12 @@ before treating the scores as research results.
 - Native history must contain both f_floodarea (m2) and f_floodfrc (0–1);
   the reader checks their identity against topo_area. The legacy label
   `100%` is accepted only for the native fraction with this numeric identity
-  check. Daily means are averaged across complete calendar months, never
-  summed. Monthly means are retained; duplicate/missing dates fail. Per-unit
-  incomplete temporal coverage is missing. Gregorian datetime64 and centred
-  day/month labels only. If present, history_window_seconds is verified.
-  Sharded history is not supported by the initial reader.
+  check. Daily means are combined using verified calendar-window durations,
+  never summed as areas. Monthly means are retained. Require Gregorian
+  datetime64 plus history_window_seconds and history_window_end_minutes.
+  Reject missing metadata, non-calendar windows, duplicates, gaps and
+  inconsistent labels before reading flood values. Incomplete per-unit
+  temporal coverage is missing. Sharded history remains unsupported.
 - The history must actually use the supplied river network. Identical grid
   coordinates alone do not prove network identity. Check run manifests,
   parameter-file provenance and local CoLM changes before confirmation.
@@ -129,6 +130,57 @@ evaluator's required area/fraction variables. Do not rename it to bypass
 scoring safeguards. Allocation B remains external sensitivity analysis,
 not a production algorithm.
 
+### History time audit (Task 02C)
+
+CoLM writes the true end time and elapsed seconds separately from its
+history time label. For daily output the label is 12 hours before the end;
+for monthly output it is 15 days before the end, not necessarily the exact
+calendar midpoint. See CoLM [ncio_write_time](https://github.com/zhongwangwei/CoLM202X/blob/25a324dbd1b8a41007b74491fc398c865ed6b250/share/MOD_NetCDFSerial.F90#L1981-L2053)
+and [route_hist_begin](https://github.com/zhongwangwei/CoLM202X/blob/25a324dbd1b8a41007b74491fc398c865ed6b250/main/HYDRO/MOD_Grid_RiverLakeHistRoute.F90#L175-L187).
+
+The reader now validates the actual metadata before extraction: require
+complete natural days or months ending at the exact calendar boundary,
+with elapsed seconds equal to the calendar duration within 0.001 s
+(roundoff only). Accept the source label convention or the true midpoint.
+Missing metadata is an error; there is no legacy inferred-window override.
+Reject short/shifted/cross-month windows and duplicate or overlapping
+records in the requested interval, including across restart files.
+All records in every matched file must have valid metadata even when
+outside the requested interval. Use only the intended frequency's files.
+Do not include both daily and monthly history in the glob.
+
+First audit the full requested time range without accessing flood values,
+network or reference data:
+
+```bash
+python -m openbench.data.unitcatchment.cli \
+  --history-time-audit \
+  --history-glob '/path/to/CTL/history/ACTUAL_DAILY_UNITCAT_PATTERN.nc' \
+  --history-frequency day \
+  --start 2001-01 --end 2005-12 \
+  --output-dir ./ucat_time_audit
+```
+
+Replace the glob with the actual unsharded daily Unitcatchment files.
+This mode writes `history_time_windows.csv` (source file, zero-based record
+index, label, calendar-window boundaries, reconstructed recorded start,
+and recorded/expected durations),
+`history_monthly_coverage.csv`, and `summary.json`. It does not confirm
+spatial support, read simulated flood values, or score the model. For
+2001–2005 a complete daily Gregorian series has 1,826 windows in 60 months.
+For monthly output the corresponding audit expects 60 windows. A failed
+audit must be investigated rather than bypassed by changing time labels or
+dropping restart records arbitrarily.
+
+For extraction, canonical durations are used as weights only after the
+actual window length and end have been validated. Equal complete daily
+windows therefore reduce to an arithmetic mean; the single complete
+monthly record retains its mean. The history metadata provide a file-level
+window and cannot prove that every internal time step for every unit is
+valid. The reader reports finite paired record counts and the nominal
+calendar duration they represent, not independently measured per-unit
+substep coverage. A missing record/value is not treated as dry.
+
 ### Strict evaluation
 
 Only after confirming the source/target support definitions and history
@@ -150,6 +202,10 @@ python -m openbench.data.unitcatchment.cli \
 Select `month` instead of `day` only for actual monthly mean history.
 The quoted glob is expanded by the module. Nonstandard latitude/longitude
 coordinate names can be set with `--reference-lat` and `--reference-lon`.
+For the audited GIEMS-MC ISW file specifically, pass
+`--reference-lat latitude --reference-lon longitude` to the spatial audit,
+experimental reference-only preprocessing, and any eventual evaluation.
+The default lat/lon names remain unchanged for other files.
 Use separate output directories for each run. An incomplete run leaves
 `summary.json` with status started, not complete.
 
@@ -164,7 +220,9 @@ evaluation, extend the dates only after the pilot is scientifically validated.
 | network_support.nc | Static topology, both support areas, strict eligibility and column-excess flags |
 | grid_support.nc | Column coverage, both area-basis ratios, strict and beyond-tolerance excess flags |
 | experimental_reference_monthly.nc | Reference-only area estimate, coverage and support diagnostics; never scores |
-| simulation_monthly.nc | Monthly native area and common-denominator fraction |
+| history_time_windows.csv | Verified history metadata and individual calendar windows |
+| history_monthly_coverage.csv | Count, endpoints and duration by requested calendar month |
+| simulation_monthly.nc | Monthly native area/fraction; finite record counts and nominal durations |
 | reference_monthly.nc | Aggregated area/fraction, known area, valid area, coverage, flags |
 | scores_inundation_fraction.nc | Per-unit fraction metrics and score components |
 | scores_inundation_area.nc | Per-unit area metrics, errors in m2 |
@@ -196,9 +254,11 @@ cover ordering, real-format coordinate dimensions, explicit legacy unit
 interpretation, both area bases and excess flags, non-identity area
 aggregation, all-missing versus valid zero, strict versus experimental
 separation, bounds, calendar completeness, ID alignment, existing metric
-reuse, and CLI smoke tests. Task 02B does not change history time-window
-handling; actual window end/length validation remains a separate Task 02C. Run these tests and the existing grid/station regression suite before
-merging. Synthetic tests do not establish that a specific CTL network is
+reuse, and CLI smoke tests. Task 02C adds nonconstant daily means, a leap
+February, actual fixed-offset monthly labels, all-missing versus dry,
+missing/incorrect/shifted window metadata, cross-file overlaps and gaps,
+and the metadata-only CLI. Run these tests and the existing grid/station
+regression suite before merging. Synthetic tests do not establish that a specific CTL network is
 scientifically suitable.
 
 Future work: verified overlap weights for different grids, actual regional
