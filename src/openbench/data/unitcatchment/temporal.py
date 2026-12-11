@@ -47,9 +47,23 @@ def check_fraction(da, *, native: bool = False) -> None:
         raise ValueError(f"{da.name}: expected a 0–1 fraction, not {unit!r}")
 
 
-def checked_fraction_values(values, label: str) -> np.ndarray:
+# The actual CTL native binary64 output contains 1.0000000000000002.
+# Permit exactly one representable float64 step above 1, only for native
+# history whose area/fraction identity is checked by the caller.
+NATIVE_FRACTION_MAX = float(np.nextafter(1.0, np.inf))
+
+
+def checked_fraction_values(values, label: str, *, native: bool = False) -> np.ndarray:
+    """Check ranges without changing values or missing-value masks.
+
+    Reference fractions retain the strict [0, 1] contract. Native history
+    alone may exceed 1 by one binary64 ULP; return that raw value unchanged
+    for the subsequent area/topo_area identity check. No negative or infinite
+    values, or larger positive excursions, are accepted.
+    """
     values = np.asarray(values, dtype=np.float64)
-    if np.any(np.isinf(values) | (values < 0) | (values > 1)):
+    upper = NATIVE_FRACTION_MAX if native else 1.0
+    if np.any(np.isinf(values) | (values < 0) | (values > upper)):
         raise ValueError(f"{label}: fraction outside [0, 1]; check units and missing-value metadata")
     return values
 

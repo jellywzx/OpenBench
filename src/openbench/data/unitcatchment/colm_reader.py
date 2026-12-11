@@ -12,6 +12,7 @@ from openbench.data.time_utils import resample_time
 
 from .network import UnitCatchmentNetwork, _area_values
 from .temporal import (
+    NATIVE_FRACTION_MAX,
     audit_history_windows,
     check_fraction,
     checked_fraction_values,
@@ -30,14 +31,53 @@ def _check_history_grid(ds: xr.Dataset, network: UnitCatchmentNetwork) -> None:
             raise ValueError(f"{name}: history grid/order does not match CoLM network")
 
 
+# Limit intermediate dense reads to four consecutive records and about
+# 32 MiB of decoded values (at least one complete plane must fit in memory).
+_MAX_READ_RECORDS = 4
+_READ_BLOCK_BYTES = 32 * 1024**2
+
+
 def _extract(da: xr.DataArray, network: UnitCatchmentNetwork, indices) -> xr.DataArray:
+    """Read contiguous dense time slabs, then gather paired slots in NumPy.
+
+    Avoid backend vectorized point indexing over hundreds of thousands of
+    unit-catchments. Preserve requested record order, original unit ID order,
+    decoded masks, numeric values, and variable attributes. Never average or
+    remap the rectangular output slots.
+    """
     if set(da.dims) != {"time", "lat_ucat", "lon_ucat"} or da.ndim != 3:
         raise ValueError(f"{da.name}: expected native (time, lat_ucat, lon_ucat) history")
-    return da.isel(
-        time=indices,
-        lat_ucat=xr.DataArray(network.outlet_y, dims="unitcatchment"),
-        lon_ucat=xr.DataArray(network.outlet_x, dims="unitcatchment"),
-    ).transpose("time", "unitcatchment")
+    take = np.asarray(indices)
+    if take.ndim != 1 or not np.issubdtype(take.dtype, np.integer):
+        raise ValueError("Native history indices must be one-dimensional integers")
+    if np.any((take < 0) | (take >= da.sizes["time"])):
+        raise ValueError("Native history record index outside file")
+    take = take.astype(np.int64, copy=False)
+    plane_bytes = da.sizes["lat_ucat"] * da.sizes["lon_ucat"] * max(8, da.dtype.itemsize)
+    block_records = max(1, min(_MAX_READ_RECORDS, _READ_BLOCK_BYTES // max(1, plane_bytes)))
+    values = np.empty((len(take), len(network.ids)), dtype=da.dtype)
+    pos = 0
+    while pos < len(take):
+        stop = pos + 1
+        while stop < len(take) and stop - pos < block_records and take[stop] == take[stop - 1] + 1:
+            stop += 1
+        # Use basic slicing on the file backend; NumPy does paired (y, x)
+        # indexing only after CF decoding and materialization of the slab.
+        slab = (
+            da.isel(time=slice(int(take[pos]), int(take[stop - 1]) + 1))
+            .transpose("time", "lat_ucat", "lon_ucat")
+            .to_numpy()
+        )
+        values[pos:stop] = slab[:, network.outlet_y, network.outlet_x]
+        del slab
+        pos = stop
+    return xr.DataArray(
+        values,
+        dims=("time", "unitcatchment"),
+        coords={"time": da["time"].values[take], "unitcatchment": network.ids},
+        name=da.name,
+        attrs=da.attrs,
+    )
 
 
 def _read_native_records(
@@ -48,8 +88,8 @@ def _read_native_records(
     frequency: str,
     area_var: str,
     fraction_var: str,
-) -> tuple[xr.DataArray, float]:
-    """Extract and validate paired native records for one month/file."""
+) -> tuple[xr.DataArray, float, int, float]:
+    """Extract and validate paired records and report raw fraction roundoff."""
     topo = network.topo_area_m2
     valid_topo = np.isfinite(topo) & (topo > 0)
     records = records.reset_index(drop=True)
@@ -66,7 +106,13 @@ def _read_native_records(
         reject_zero_fill(ds[area_var])
         check_fraction(ds[fraction_var], native=True)
         areas = _area_values(_extract(ds[area_var], network, take), "m2")
-        fractions = checked_fraction_values(_extract(ds[fraction_var], network, take).values, fraction_var)
+        fractions = checked_fraction_values(
+            _extract(ds[fraction_var], network, take).values, fraction_var, native=True
+        )
+        # Retain the source values for the identity check; no clipping here.
+        above_one = fractions > 1.0
+        above_one_count = int(np.count_nonzero(above_one))
+        max_excess = float(np.max(fractions[above_one] - 1.0)) if above_one_count else 0.0
         if np.any(np.isinf(areas) | (areas < 0)):
             raise ValueError(f"{path}: invalid native flood area")
         area_valid = np.isfinite(areas)
@@ -89,7 +135,7 @@ def _read_native_records(
         name="inundation_area",
         attrs={"units": "m2"},
     )
-    return data, max_error
+    return data, max_error, above_one_count, max_excess
 
 
 def read_colm_history(
@@ -125,6 +171,8 @@ def read_colm_history(
     topo = network.topo_area_m2
     valid_topo = np.isfinite(topo) & (topo > 0)
     max_error = 0.0
+    native_above_one_count = 0
+    max_native_excess = 0.0
     areas = np.full((len(months), n), np.nan, dtype=np.float64)
     # Keep at most one calendar month of native daily records in memory.
     # Window validation guarantees equal-duration days (or one monthly mean),
@@ -133,7 +181,7 @@ def read_colm_history(
         i = month_lookup[month]
         chunks = []
         for path, records in monthly_records.groupby("source_file", sort=False):
-            data, error = _read_native_records(
+            data, error, above_one_count, max_excess = _read_native_records(
                 path,
                 records,
                 network,
@@ -143,6 +191,8 @@ def read_colm_history(
             )
             chunks.append(data)
             max_error = max(max_error, error)
+            native_above_one_count += above_one_count
+            max_native_excess = max(max_native_excess, max_excess)
         values = xr.concat(chunks, dim="time").sortby("time") if len(chunks) > 1 else chunks[0].sortby("time")
         if values.sizes["time"] != expected[i]:
             raise ValueError(f"Incomplete native calendar month: {month}")
@@ -159,7 +209,12 @@ def read_colm_history(
     record_seconds = np.full(len(months), 86400, dtype=np.int64) if frequency == "day" else expected_seconds
     valid_seconds = counts.astype(np.int64) * record_seconds[:, None]
     fractions = np.divide(areas, topo[None, :], out=np.full_like(areas, np.nan), where=complete)
-    # Only roundoff-sized overshoots validated above are bounded.
+    # Retain the existing reconstructed-ratio check (1e-7 in the daily
+    # reader). Bound only the derived monthly fraction, never the area.
+    # Report the correction explicitly.
+    monthly_above_one = fractions > 1.0
+    monthly_above_one_count = int(np.count_nonzero(monthly_above_one))
+    max_monthly_excess = float(np.max(fractions[monthly_above_one] - 1.0)) if monthly_above_one_count else 0.0
     fractions = np.minimum(fractions, 1.0)
     result = xr.Dataset(
         {
@@ -188,6 +243,14 @@ def read_colm_history(
             "source_file_count": len(paths),
             "selected_source_file_count": int(windows["source_file"].nunique()),
             "max_native_fraction_identity_error": max_error,
+            "native_fraction_upper_bound": NATIVE_FRACTION_MAX,
+            "native_fraction_raw_above_one_count": native_above_one_count,
+            "max_native_fraction_raw_excess": max_native_excess,
+            "monthly_fraction_clipped_above_one_count": monthly_above_one_count,
+            "max_monthly_fraction_excess_before_clipping": max_monthly_excess,
+            "history_extraction_method": "contiguous time slabs; numpy paired outlet indices",
+            "history_max_dense_read_records": _MAX_READ_RECORDS,
+            "history_dense_read_target_bytes": _READ_BLOCK_BYTES,
             "fraction_definition": "monthly native area / topo_area, verified against native fraction",
         },
     )

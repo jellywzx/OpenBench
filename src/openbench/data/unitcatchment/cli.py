@@ -255,6 +255,12 @@ def run(args: argparse.Namespace) -> dict:
             max_native_fraction_identity_error=float(sim.attrs["max_native_fraction_identity_error"]),
             history_window_metadata_policy=sim.attrs["history_window_metadata_policy"],
             history_resampling_method=sim.attrs["history_resampling_method"],
+            history_extraction_method=sim.attrs["history_extraction_method"],
+            native_fraction_upper_bound=sim.attrs["native_fraction_upper_bound"],
+            native_fraction_raw_above_one_count=sim.attrs["native_fraction_raw_above_one_count"],
+            max_native_fraction_raw_excess=sim.attrs["max_native_fraction_raw_excess"],
+            monthly_fraction_clipped_above_one_count=sim.attrs["monthly_fraction_clipped_above_one_count"],
+            max_monthly_fraction_excess_before_clipping=sim.attrs["max_monthly_fraction_excess_before_clipping"],
             history_window_max_duration_error_seconds=float(sim.attrs["history_window_max_duration_error_seconds"]),
             missing_reference_unit_months=int(np.isnan(ref["inundation_fraction"].values).sum()),
         )

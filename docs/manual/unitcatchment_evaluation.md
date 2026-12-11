@@ -42,7 +42,13 @@ before treating the scores as research results.
 - Native history must contain both f_floodarea (m2) and f_floodfrc (0–1);
   the reader checks their identity against topo_area. The legacy label
   `100%` is accepted only for the native fraction with this numeric identity
-  check. After verifying equal-duration natural days, daily means are
+  check. The native binary64 fraction may be exactly one representable step
+  above one (1.0000000000000002), matching the Task 03 CTL observation.
+  Keep the raw fraction unchanged for the area/topo_area identity check.
+  Reject larger excursions, negative values and infinities. Reference
+  fractions still require the exact [0, 1] range. The existing reconstructed
+  ratio check (1e-7 tolerance) and derived-monthly fraction bound are unchanged;
+  original and averaged areas are never clipped. After verifying equal-duration natural days, daily means are
   reduced with OpenBench's existing shared time resampler, never summed
   as areas. Monthly means are retained. Require Gregorian
   datetime64 plus history_window_seconds and history_window_end_minutes.
@@ -183,7 +189,34 @@ calls the same function through its existing entry point. The native
 reader reads and aggregates one calendar month at a time to avoid
 materializing an entire multi-year daily array. Files spanning multiple
 months may be reopened. The strict per-unit complete-record mask is
-applied separately, so generic grid missing-value semantics are unchanged. The history metadata provide a file-level
+applied separately, so generic grid missing-value semantics are unchanged.
+
+### Native history extraction and boundary diagnostics (Task 03)
+
+The CTL pilot reported 5,957 native daily unit-record fractions greater
+than one in July 2001, with maximum 1.0000000000000002 and zero mismatch
+against area/topo_area. The reader accepts only this one binary64 ULP
+above one in native history. It reports the raw above-one sample count
+and maximum excess in `native_fraction_raw_above_one_count` and
+`max_native_fraction_raw_excess`. Derived monthly fractions that are
+bounded at one after validation are counted separately in
+`monthly_fraction_clipped_above_one_count`, with maximum pre-correction
+excess in `max_monthly_fraction_excess_before_clipping`. These are
+diagnostics, not an alteration of the raw data or an area normalization.
+
+Native extraction reads contiguous time slabs using basic file slicing
+(at most four consecutive records, targeting at most 32 MiB of decoded
+grid values per slab, with at least one full plane required). It then uses
+paired NumPy outlet indices on each in-memory slab, rather than requesting
+hundreds of thousands of vectorized spatial points from the file backend.
+The actual spatial indices, time order, CF masks and numeric values are
+preserved. The resulting unit arrays still go through the same native
+identity checks and shared time resampler. The slab limit is not a limit on
+total process memory: one month of native values and temporary validation
+arrays are still needed. Performance on the actual CTL files must be
+measured rather than inferred from synthetic tests.
+
+The history metadata provide a file-level
 window and cannot prove that every internal time step for every unit is
 valid. The reader reports finite paired record counts and the nominal
 calendar duration they represent, not independently measured per-unit
@@ -267,7 +300,10 @@ February, actual fixed-offset monthly labels, all-missing versus dry,
 missing/incorrect/shifted window metadata, cross-file overlaps and gaps,
 and the metadata-only CLI. The follow-up refactor adds shared-resampler
 equivalence checks (mean/sum, arrays/datasets and same-frequency relabeling)
-and a multi-month, multi-file native aggregation test. Run these tests and
+and a multi-month, multi-file native aggregation test. Task 03 adds
+native binary64 boundary, strict reference range and area identity
+regressions, plus bounded slab extraction tests with packed CF values,
+permuted dimensions and nonmonotonic record selections. Run these tests and
 the existing grid/station regression suite before merging. Synthetic tests do not establish that a specific CTL network is
 scientifically suitable.
 

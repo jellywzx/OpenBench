@@ -14,7 +14,7 @@ from openbench.data.unitcatchment.aggregation import aggregate_reference
 from openbench.data.unitcatchment.colm_reader import read_colm_history
 from openbench.data.unitcatchment.mapping import grid_support_diagnostics, support_diagnostics
 from openbench.data.unitcatchment.network import read_colm_network
-from openbench.data.unitcatchment.temporal import audit_history_windows
+from openbench.data.unitcatchment.temporal import NATIVE_FRACTION_MAX, audit_history_windows, checked_fraction_values
 
 
 def _network_ds():
@@ -610,3 +610,122 @@ def test_native_history_reuses_shared_resampler_across_files_and_months(tmp_path
         result.history_valid_seconds, np.array([[29, 29, 29], [31, 31, 30]]) * 86400
     )
     assert "time_utils.resample_time" in result.attrs["history_resampling_method"]
+
+
+def test_native_fraction_preserves_exact_binary64_roundoff():
+    assert NATIVE_FRACTION_MAX == 1.0000000000000002
+    raw = np.array([0.0, 0.5, 1.0, NATIVE_FRACTION_MAX, np.nan])
+    result = checked_fraction_values(raw, "f_floodfrc", native=True)
+    # Native values must remain unchanged until the area identity is checked.
+    np.testing.assert_array_equal(result, raw)
+    with pytest.raises(ValueError, match="fraction outside"):
+        checked_fraction_values(raw, "isw")
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [np.nextafter(NATIVE_FRACTION_MAX, np.inf), 1.000001, -np.finfo(np.float64).eps, np.inf, -np.inf],
+)
+def test_native_fraction_rejects_values_outside_exact_roundoff_bound(invalid):
+    with pytest.raises(ValueError, match="fraction outside"):
+        checked_fraction_values([invalid], "f_floodfrc", native=True)
+
+
+def test_native_history_roundoff_preserves_area_and_reports_correction(tmp_path, network):
+    times = pd.date_range("2001-07-01", periods=1, freq="MS")
+    areas = np.array([[np.nextafter(network.topo_area_m2[0], np.inf), 0.0, np.nan]])
+    ds = _history_ds(network, times, areas)
+    assert ds.f_floodfrc.values[0, network.outlet_y[0], network.outlet_x[0]] == NATIVE_FRACTION_MAX
+    ds.f_floodfrc.attrs["units"] = "-"
+    path = tmp_path / "roundoff.nc"
+    ds.to_netcdf(path)
+    result = read_colm_history([path], network, start="2001-07", end="2001-07", frequency="month")
+    np.testing.assert_array_equal(result.inundation_area.values, areas)
+    np.testing.assert_array_equal(result.inundation_fraction.values, [[1.0, 0.0, np.nan]])
+    np.testing.assert_array_equal(result.history_valid_count.values, [[1, 1, 0]])
+    assert result.attrs["max_native_fraction_identity_error"] == 0.0
+    assert result.attrs["native_fraction_upper_bound"] == NATIVE_FRACTION_MAX
+    assert result.attrs["native_fraction_raw_above_one_count"] == 1
+    assert result.attrs["max_native_fraction_raw_excess"] == np.finfo(np.float64).eps
+    assert result.attrs["monthly_fraction_clipped_above_one_count"] == 1
+    assert result.attrs["max_monthly_fraction_excess_before_clipping"] == np.finfo(np.float64).eps
+    with xr.open_dataset(path) as source:
+        assert source.f_floodfrc.values[0, network.outlet_y[0], network.outlet_x[0]] == NATIVE_FRACTION_MAX
+
+
+def test_native_roundoff_does_not_bypass_area_identity(tmp_path, network):
+    times = pd.date_range("2001-07-01", periods=1, freq="MS")
+    ds = _history_ds(network, times, np.array([[25.0, 0.0, 1.0]]))
+    ds.f_floodfrc.values[0, network.outlet_y[0], network.outlet_x[0]] = NATIVE_FRACTION_MAX
+    path = tmp_path / "bad_identity.nc"
+    ds.to_netcdf(path)
+    with pytest.raises(ValueError, match="disagrees with f_floodfrc"):
+        read_colm_history([path], network, start="2001-07", end="2001-07", frequency="month")
+
+
+def test_reference_aggregation_does_not_inherit_native_roundoff(tmp_path, network):
+    ds = _reference_ds(network)
+    ds.isw.values[0, 0, 0] = NATIVE_FRACTION_MAX
+    path = tmp_path / "bad_reference.nc"
+    ds.to_netcdf(path)
+    with pytest.raises(ValueError, match="fraction outside"):
+        aggregate_reference(
+            path,
+            network,
+            fraction_var="isw",
+            start="2001-01",
+            end="2001-01",
+            experimental_reference_only=True,
+        )
+
+
+@pytest.mark.parametrize(
+    "order",
+    [("time", "lat_ucat", "lon_ucat"), ("lon_ucat", "time", "lat_ucat")],
+)
+def test_bounded_slab_extraction_preserves_paired_slots_order_and_cf_masks(tmp_path, network, order, monkeypatch):
+    import openbench.data.unitcatchment.colm_reader as reader
+
+    shape = (9, len(network.lat), len(network.lon))
+    raw = np.arange(np.prod(shape), dtype=np.float64).reshape(shape) * 0.25
+    raw[6, network.outlet_y[1], network.outlet_x[1]] = np.nan
+    ds = xr.Dataset(
+        {"flood": (("time", "lat_ucat", "lon_ucat"), raw, {"units": "m2"})},
+        coords={
+            "time": pd.date_range("2001-07-01", periods=9, freq="D"),
+            "lat_ucat": network.lat,
+            "lon_ucat": network.lon,
+        },
+    )
+    path = tmp_path / "packed_history.nc"
+    ds.transpose(*order).to_netcdf(
+        path, encoding={"flood": {"dtype": "int16", "scale_factor": 0.25, "_FillValue": -32768}}
+    )
+    # Mixed contiguous runs, a gap and unsorted records must keep requested
+    # time order; repeated latitude indices must not become a Cartesian product.
+    take = np.array([5, 6, 7, 8, 0, 2, 3, 4, 1])
+    expected = raw[take][:, network.outlet_y, network.outlet_x]
+    calls = []
+    original_isel = xr.DataArray.isel
+
+    def track_isel(self, indexers=None, *args, **kwargs):
+        if self.name == "flood":
+            calls.append(dict(indexers or {}, **kwargs))
+        return original_isel(self, indexers, *args, **kwargs)
+
+    with xr.open_dataset(path, mask_and_scale=True) as source:
+        # Make the byte cap smaller than the four-record cap, exercising both
+        # the contiguous-run and memory-budget conditions.
+        monkeypatch.setattr(reader, "_READ_BLOCK_BYTES", 2 * len(network.lat) * len(network.lon) * 8)
+        monkeypatch.setattr(xr.DataArray, "isel", track_isel)
+        extracted = reader._extract(source.flood, network, take)
+    assert extracted.dims == ("time", "unitcatchment")
+    np.testing.assert_array_equal(extracted.values, expected)
+    np.testing.assert_array_equal(extracted.time.values, ds.time.values[take])
+    np.testing.assert_array_equal(extracted.unitcatchment.values, network.ids)
+    assert extracted.attrs["units"] == "m2"
+    assert len(calls) >= 1
+    for call in calls:
+        assert set(call) == {"time"}
+        assert isinstance(call["time"], slice)
+        assert 0 < call["time"].stop - call["time"].start <= 2
