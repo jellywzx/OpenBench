@@ -22,17 +22,26 @@ def aggregate_reference(
     lat_name: str = "lat",
     lon_name: str = "lon",
     area_rtol: float = 1e-3,
+    experimental_reference_only: bool = False,
 ) -> xr.Dataset:
     """Estimate UC reference area assuming uniform fraction within each cell.
 
     Fraction must use full geographic cell area as its denominator. The
     supplied overlap matrix describes actual geographic overlap on the same
     grid. No division by landfraction and no missing-coverage extrapolation.
-    Numerical support eligibility is checked independently of time coverage.
+    The strict path retains the numerical topo_area support gate. The
+    experimental reference-only path estimates area on mapped support,
+    without a common denominator or any assertion of physical comparability.
+    Its distinct variable name is intentionally incompatible with scoring.
     """
     months = requested_months(start, end)
     support = support_diagnostics(network, area_rtol=area_rtol)
-    eligible = support["area_support_eligible"].values.astype(bool)
+    strict_eligible = support["area_support_eligible"].values.astype(bool)
+    eligible = (
+        support["mapped_support_present"].values.astype(bool)
+        if experimental_reference_only
+        else strict_eligible
+    )
     mapped = network.mapped_area_m2
     topo = network.topo_area_m2
     shape = (len(months), len(network.ids))
@@ -60,6 +69,9 @@ def aggregate_reference(
             valid_area[i] = observed
             coverage[i] = np.divide(observed, mapped, out=np.full_like(mapped, np.nan), where=mapped > 0)
             complete = eligible & (np.abs(observed - mapped) <= 1e-10 * mapped)
+            if experimental_reference_only:
+                area[i] = np.where(complete, total, np.nan)
+                continue
             candidate = np.divide(total, topo, out=np.full_like(total, np.nan), where=complete)
             # If an approximately equal denominator produces >1, do not force
             # the physical value to fit by renormalising the area matrix.
@@ -90,4 +102,16 @@ def aggregate_reference(
         result[name].attrs["units"] = "m2"
     for name in ("inundation_fraction", "valid_coverage"):
         result[name].attrs["units"] = "1"
+    if experimental_reference_only:
+        result = result.drop_vars(["inundation_fraction", "reference_fraction_outside_support"])
+        result = result.rename({"inundation_area": "experimental_reference_area"})
+        result.attrs.update(
+            evaluation_mode="experimental_reference_only",
+            reference_denominator="assumed full geographic input grid cell area",
+            fraction_definition="not calculated; model and mapped area supports are unresolved",
+            support_note=(
+                "Mapped-area estimate only; includes flagged within-tolerance column excess. "
+                "Not an evaluation or verified physical support."
+            ),
+        )
     return xr.merge([result, support], compat="equals")

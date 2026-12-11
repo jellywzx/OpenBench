@@ -12,8 +12,8 @@ import xarray as xr
 
 from .aggregation import aggregate_reference
 from .colm_reader import read_colm_history
-from .mapping import reference_on_input_grid, support_diagnostics
-from .network import read_colm_network
+from .mapping import grid_support_diagnostics, reference_on_input_grid, support_diagnostics
+from .network import GRID_AREA_BASES, read_colm_network
 from .temporal import check_fraction
 
 
@@ -26,6 +26,16 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--network", required=True, help="Actual CoLM unit-catchment parameter NetCDF")
     parser.add_argument("--overlap-area-unit", required=True, choices=("m2", "km2"))
+    parser.add_argument(
+        "--overlap-unit-override-reason",
+        help="Explicit evidence/assumption for interpreting legacy units='1' as m2; recorded in outputs",
+    )
+    parser.add_argument(
+        "--grid-area-basis",
+        choices=GRID_AREA_BASES,
+        default="colm_sphere",
+        help="Column-capacity area formula only; does not rescale weights or model area",
+    )
     parser.add_argument("--reference", required=True, help="Monthly full-cell fraction NetCDF")
     parser.add_argument("--reference-var", required=True)
     parser.add_argument("--reference-lat", default="lat")
@@ -36,7 +46,13 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--end", help="Last calendar month, YYYY-MM")
     parser.add_argument("--output-dir", required=True, help="New directory; existing directories are refused")
     parser.add_argument("--area-rtol", type=float, default=1e-3)
-    parser.add_argument("--audit-only", action="store_true", help="Inspect mapping/support without evaluating")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--audit-only", action="store_true", help="Inspect mapping/support without evaluating")
+    mode.add_argument(
+        "--experimental-reference-only",
+        action="store_true",
+        help="Estimate reference area on mapped support; no model history, fraction or scores",
+    )
     parser.add_argument(
         "--confirm-support",
         action="store_true",
@@ -54,15 +70,26 @@ def run(args: argparse.Namespace) -> dict:
     output = Path(args.output_dir)
     if output.exists():
         raise FileExistsError(f"Output directory already exists: {output}")
-    if not args.audit_only:
+    experimental = args.experimental_reference_only
+    if experimental:
+        if args.confirm_support or args.history_glob or args.history_frequency:
+            raise ValueError("Experimental reference-only mode cannot confirm support or read simulation history")
+        if not all((args.start, args.end)):
+            raise ValueError("Experimental reference-only mode requires start/end months")
+    elif not args.audit_only:
         if not args.confirm_support:
             raise ValueError("Run --audit-only and verify physical support before using --confirm-support")
         if not all((args.history_glob, args.history_frequency, args.start, args.end)):
             raise ValueError("Evaluation requires history glob/frequency and start/end months")
     network = read_colm_network(
-        args.network, overlap_area_unit=args.overlap_area_unit, area_rtol=args.area_rtol
+        args.network,
+        overlap_area_unit=args.overlap_area_unit,
+        area_rtol=args.area_rtol,
+        grid_area_basis=args.grid_area_basis,
+        overlap_unit_override_reason=args.overlap_unit_override_reason,
     )
     support = support_diagnostics(network, area_rtol=args.area_rtol)
+    grid_support = grid_support_diagnostics(network)
     with xr.open_dataset(args.reference, mask_and_scale=True) as ds:
         ref = reference_on_input_grid(
             ds,
@@ -74,7 +101,7 @@ def run(args: argparse.Namespace) -> dict:
         check_fraction(ref)
     eligible = support["area_support_eligible"].values == 1
     summary = {
-        "mode": "audit" if args.audit_only else "evaluation",
+        "mode": "experimental_reference_only" if experimental else ("audit" if args.audit_only else "evaluation"),
         "status": "started",
         "network_sha256": network.fingerprint,
         "unitcatchment_count": len(network.ids),
@@ -84,7 +111,16 @@ def run(args: argparse.Namespace) -> dict:
         "overlap_entries": int(network.overlap.nnz),
         "grid_shape": [len(network.lat), len(network.lon)],
         "area_rtol": args.area_rtol,
-        "overlap_area_unit": args.overlap_area_unit,
+        "overlap_area_unit": network.overlap_area_unit,
+        "declared_overlap_area_unit": network.declared_overlap_area_unit,
+        "overlap_unit_override_reason": network.overlap_unit_override_reason,
+        "grid_area_basis": network.grid_area_basis,
+        "column_area_rtol": network.column_area_rtol,
+        "mapped_support_unit_count": int(support["mapped_support_present"].sum()),
+        "strict_column_excess_count": int(grid_support["strict_excess"].sum()),
+        "column_excess_beyond_tolerance_count": int(grid_support["excess_beyond_tolerance"].sum()),
+        "max_column_coverage_ratio": float(grid_support["coverage_ratio"].max()),
+        "units_touching_strict_column_excess": int(support["touches_strict_column_excess"].sum()),
         "physical_support_user_confirmed": bool(args.confirm_support),
         "uniform_reference_fraction_assumption": True,
         "network_file": str(Path(args.network).resolve()),
@@ -95,7 +131,33 @@ def run(args: argparse.Namespace) -> dict:
     manifest = output / "summary.json"
     manifest.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     _write(support, output / "network_support.nc")
-    if not args.audit_only:
+    _write(grid_support, output / "grid_support.nc")
+    if experimental:
+        ref = aggregate_reference(
+            args.reference,
+            network,
+            fraction_var=args.reference_var,
+            start=args.start,
+            end=args.end,
+            lat_name=args.reference_lat,
+            lon_name=args.reference_lon,
+            area_rtol=args.area_rtol,
+            experimental_reference_only=True,
+        )
+        _write(ref, output / "experimental_reference_monthly.nc")
+        finite = np.isfinite(ref["experimental_reference_area"])
+        summary.update(
+            start=args.start,
+            end=args.end,
+            estimated_unit_month_count=int(finite.sum()),
+            units_with_estimates=int(finite.any("time").sum()),
+            estimated_unit_months_outside_strict_support=int(
+                (finite & (ref["area_support_eligible"] == 0)).sum()
+            ),
+            physical_support_user_confirmed=False,
+            scoring_performed=False,
+        )
+    elif not args.audit_only:
         if not eligible.any():
             raise ValueError("No units with compatible area denominators; inspect network_support.nc")
         paths = sorted(glob.glob(args.history_glob))

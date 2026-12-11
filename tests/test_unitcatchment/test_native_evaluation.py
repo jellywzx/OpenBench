@@ -12,7 +12,7 @@ from openbench.core.evaluation_unitcatchment import (
 )
 from openbench.data.unitcatchment.aggregation import aggregate_reference
 from openbench.data.unitcatchment.colm_reader import read_colm_history
-from openbench.data.unitcatchment.mapping import support_diagnostics
+from openbench.data.unitcatchment.mapping import grid_support_diagnostics, support_diagnostics
 from openbench.data.unitcatchment.network import read_colm_network
 
 
@@ -279,3 +279,154 @@ def test_cli_audit_and_evaluation(tmp_path, network):
     assert (output / "global_summary.csv").exists()
     with xr.open_dataset(output / "scores_inundation_fraction.nc") as ds:
         np.testing.assert_array_equal(ds["valid_pair_count"], [2, 2, 0])
+
+
+def test_real_format_and_legacy_unit_override(tmp_path):
+    ds = _network_ds().rename_dims({"lat": "ny", "lon": "nx"})
+    ds["inpmat_area"].attrs["units"] = "1"
+    path = tmp_path / "legacy.nc"
+    ds.to_netcdf(path)
+    with pytest.raises(ValueError, match="Unsupported area unit"):
+        read_colm_network(path, overlap_area_unit="m2")
+    with pytest.raises(ValueError, match="only supported"):
+        read_colm_network(path, overlap_area_unit="km2", overlap_unit_override_reason="test")
+    network = read_colm_network(
+        path, overlap_area_unit="m2", overlap_unit_override_reason="CaMa source supports m2"
+    )
+    np.testing.assert_allclose(network.mapped_area_m2, [50, 40, 10])
+    support = support_diagnostics(network)
+    assert support.attrs["declared_overlap_area_unit"] == "1"
+    assert support.attrs["overlap_unit_override_reason"] == "CaMa source supports m2"
+    ds = ds.assign_coords(lon=("nx", ds.lon.values + 0.25))
+    ds.to_netcdf(path)
+    with pytest.raises(ValueError, match="parameter coordinates differ"):
+        read_colm_network(path, overlap_area_unit="m2", overlap_unit_override_reason="test")
+
+
+def test_cama_area_basis_retains_excess_and_raw_weights(tmp_path):
+    lat = 90.0 - (np.arange(720) + 0.5) * 0.25
+    lon = -180.0 + (np.arange(1440) + 0.5) * 0.25
+    y = 26
+    north, south = np.deg2rad([lat[y] + 0.125, lat[y] - 0.125])
+    sphere = 6371220.0**2 * np.deg2rad(0.25) * (np.sin(north) - np.sin(south))
+    weight = sphere * 1.005192
+    ds = xr.Dataset(
+        {
+            "seq_x": ("nseqmax", [1]),
+            "seq_y": ("nseqmax", [y + 1]),
+            "seq_next": ("nseqmax", [0]),
+            "topo_area": ("nseqmax", [weight * 0.95], {"units": "m2"}),
+            "inpmat_x": (("nseqmax", "inpn"), [[1]]),
+            "inpmat_y": (("nseqmax", "inpn"), [[y + 1]]),
+            "inpmat_area": (("nseqmax", "inpn"), [[weight]], {"units": "m2"}),
+            "lon": ("nx", lon),
+            "lat": ("ny", lat),
+        }
+    )
+    path = tmp_path / "high_latitude.nc"
+    ds.to_netcdf(path)
+    with pytest.raises(ValueError, match="colm_sphere"):
+        read_colm_network(path, overlap_area_unit="m2")
+    network = read_colm_network(path, overlap_area_unit="m2", grid_area_basis="cama_rgetarea")
+    assert network.overlap.data[0] == weight
+    assert network.column_area_rtol == 0.001
+    grid = grid_support_diagnostics(network)
+    np.testing.assert_allclose(grid["coverage_ratio_colm_sphere"][y, 0], 1.005192, rtol=1e-12)
+    assert float(grid["coverage_ratio_cama_rgetarea"][y, 0]) < 1.001
+    assert int(grid["excess_beyond_tolerance"].sum()) == 0
+    assert int(support_diagnostics(network)["area_support_eligible"][0]) == 0
+    full_cama = float(grid["full_grid_area"][y, 0])
+    ds["inpmat_area"].values[0, 0] = full_cama * 1.000229
+    ds.to_netcdf(path)
+    network = read_colm_network(path, overlap_area_unit="m2", grid_area_basis="cama_rgetarea")
+    grid = grid_support_diagnostics(network)
+    assert int(grid["strict_excess"][y, 0]) == 1
+    assert int(grid["excess_beyond_tolerance"][y, 0]) == 0
+    assert int(support_diagnostics(network)["touches_strict_column_excess"][0]) == 1
+    np.testing.assert_allclose(network.mapped_area_m2, [full_cama * 1.000229])
+    ds["inpmat_area"].values[0, 0] = full_cama * 1.002
+    ds.to_netcdf(path)
+    with pytest.raises(ValueError, match="cama_rgetarea"):
+        read_colm_network(path, overlap_area_unit="m2", grid_area_basis="cama_rgetarea")
+
+
+def test_experimental_reference_area_and_missing_masks(tmp_path, network):
+    ds = _reference_ds(network)
+    # Hand calculation: UC1 = 20*.25 + 30*.2 = 11; UC2 = 10*.2 + 30*.5 = 17.
+    ds["isw"].values[0, 0, 1] = 0.2
+    ds["isw"].values[2] = np.nan
+    path = tmp_path / "reference.nc"
+    ds.to_netcdf(path)
+    ref = aggregate_reference(
+        path,
+        network,
+        fraction_var="isw",
+        start="2001-01",
+        end="2001-03",
+        experimental_reference_only=True,
+    )
+    assert ref.attrs["evaluation_mode"] == "experimental_reference_only"
+    assert "inundation_area" not in ref
+    assert "inundation_fraction" not in ref
+    np.testing.assert_allclose(ref["experimental_reference_area"][0], [11.0, 17.0, 2.0])
+    np.testing.assert_allclose(ref["experimental_reference_area"][1], [np.nan, np.nan, 2.0], equal_nan=True)
+    assert np.isnan(ref["experimental_reference_area"][2]).all()
+    assert np.isnan(ref["known_reference_area"][2]).all()
+    np.testing.assert_allclose(ref["valid_coverage"][2], [0, 0, 0])
+    np.testing.assert_array_equal(ref["area_support_eligible"], [1, 1, 0])
+    strict = aggregate_reference(path, network, fraction_var="isw", start="2001-01", end="2001-03")
+    assert np.isnan(strict["inundation_area"][0, 2])
+    sim, _ = _paired_datasets(network)
+    with pytest.raises(ValueError, match="inundation_fraction"):
+        evaluate_unitcatchment(sim, ref, network)
+    ds["isw"].values[2] = 0.0
+    ds.to_netcdf(path)
+    dry = aggregate_reference(
+        path,
+        network,
+        fraction_var="isw",
+        start="2001-03",
+        end="2001-03",
+        experimental_reference_only=True,
+    )
+    np.testing.assert_allclose(dry["experimental_reference_area"][0], [0, 0, 0])
+
+
+def test_cli_experimental_reference_only_is_not_scoring(tmp_path, network):
+    pytest.importorskip("netCDF4")
+    from openbench.data.unitcatchment.cli import main
+
+    net = tmp_path / "network.nc"
+    ref = tmp_path / "reference.nc"
+    output = tmp_path / "experimental"
+    _reference_ds(network).to_netcdf(ref)
+    args = [
+        "--network",
+        str(net),
+        "--overlap-area-unit",
+        "m2",
+        "--reference",
+        str(ref),
+        "--reference-var",
+        "isw",
+        "--start",
+        "2001-01",
+        "--end",
+        "2001-03",
+        "--experimental-reference-only",
+        "--output-dir",
+        str(output),
+    ]
+    with pytest.raises(SystemExit) as exc:
+        main([*args, "--confirm-support"])
+    assert exc.value.code == 2
+    assert not output.exists()
+    assert main(args) == 0
+    assert (output / "grid_support.nc").exists()
+    assert (output / "experimental_reference_monthly.nc").exists()
+    assert not list(output.glob("scores_*.nc"))
+    assert not (output / "global_summary.csv").exists()
+    assert not (output / "simulation_monthly.nc").exists()
+    with xr.open_dataset(output / "experimental_reference_monthly.nc") as ds:
+        assert "experimental_reference_area" in ds
+        assert "inundation_fraction" not in ds

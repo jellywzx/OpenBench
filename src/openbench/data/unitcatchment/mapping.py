@@ -71,10 +71,11 @@ def reference_on_input_grid(
 
 
 def support_diagnostics(network: UnitCatchmentNetwork, *, area_rtol: float = 1e-3) -> xr.Dataset:
-    """Flag units whose mapped geographic area matches the model denominator.
+    """Preserve the numerical support filter for the strict evaluation path.
 
-    Numerical agreement is necessary, not sufficient, for physical support
-    agreement; the caller must independently confirm parameter definitions.
+    The filter is conservative, not a physical equivalence test. A separate
+    experimental reference-only path can estimate area on mapped support
+    without asserting that the model topo_area has the same footprint.
     """
     if not np.isfinite(area_rtol) or not 0 <= area_rtol <= 0.01:
         raise ValueError("area_rtol must be between 0 and 0.01")
@@ -83,12 +84,18 @@ def support_diagnostics(network: UnitCatchmentNetwork, *, area_rtol: float = 1e-
     valid = np.isfinite(topo) & (topo > 0) & (mapped > 0)
     ratio = np.divide(mapped, topo, out=np.full_like(mapped, np.nan), where=valid)
     compatible = valid & (np.abs(mapped - topo) <= area_rtol * topo)
+    allocated = np.asarray(network.overlap.sum(axis=0)).ravel()
+    column_excess = allocated > network.grid_area_m2()
+    touches_excess = (network.overlap @ column_excess.astype(float)) > 0
     result = xr.Dataset(
         {
             "topo_area": ("unitcatchment", topo),
             "mapped_area": ("unitcatchment", mapped),
             "mapped_to_topo_ratio": ("unitcatchment", ratio),
             "area_support_eligible": ("unitcatchment", compatible.astype(np.int8)),
+            "mapped_support_present": ("unitcatchment", (mapped > 0).astype(np.int8)),
+            "mapped_minus_topo_area": ("unitcatchment", mapped - topo),
+            "touches_strict_column_excess": ("unitcatchment", touches_excess.astype(np.int8)),
             "downstream_id": ("unitcatchment", network.downstream_id),
         },
         coords=network.coordinates(),
@@ -97,8 +104,47 @@ def support_diagnostics(network: UnitCatchmentNetwork, *, area_rtol: float = 1e-
             "area_rtol": area_rtol,
             "mapping_method": "CoLM native inpmat_area on identical rectangular input grid",
             "support_note": "Area agreement alone does not prove identical geographic/physical support.",
+            "grid_area_basis": network.grid_area_basis,
+            "column_area_rtol": network.column_area_rtol,
+            "overlap_area_unit": network.overlap_area_unit,
+            "declared_overlap_area_unit": network.declared_overlap_area_unit,
+            "overlap_unit_override_reason": network.overlap_unit_override_reason,
         },
     )
-    for name in ("topo_area", "mapped_area"):
+    for name in ("topo_area", "mapped_area", "mapped_minus_topo_area"):
         result[name].attrs["units"] = "m2"
     return result
+
+
+def grid_support_diagnostics(network: UnitCatchmentNetwork) -> xr.Dataset:
+    """Report column capacities under both area bases, without changing W."""
+    dims = ("input_lat", "input_lon")
+    shape = (len(network.lat), len(network.lon))
+    allocated = np.asarray(network.overlap.sum(axis=0)).ravel()
+    full = network.grid_area_m2()
+    ratio = allocated / full
+    data = {
+        "allocated_area": (dims, allocated.reshape(shape), {"units": "m2"}),
+        "full_grid_area": (dims, full.reshape(shape), {"units": "m2"}),
+        "coverage_ratio": (dims, ratio.reshape(shape), {"units": "1"}),
+        "strict_excess": (dims, (ratio > 1.0).astype(np.int8).reshape(shape)),
+        "excess_beyond_tolerance": (
+            dims, (ratio > 1 + network.column_area_rtol).astype(np.int8).reshape(shape)
+        ),
+    }
+    for basis in ("colm_sphere", "cama_rgetarea"):
+        comparison = network.grid_area_m2(basis=basis)
+        data[f"coverage_ratio_{basis}"] = (dims, (allocated / comparison).reshape(shape), {"units": "1"})
+    return xr.Dataset(
+        data,
+        coords={"input_lat": network.lat, "input_lon": network.lon},
+        attrs={
+            "network_sha256": network.fingerprint,
+            "grid_area_basis": network.grid_area_basis,
+            "column_area_rtol": network.column_area_rtol,
+            "overlap_area_unit": network.overlap_area_unit,
+            "declared_overlap_area_unit": network.declared_overlap_area_unit,
+            "overlap_unit_override_reason": network.overlap_unit_override_reason,
+            "note": "Candidate full-cell area bases; strict excess is retained, not evidence of geometric overlap.",
+        },
+    )

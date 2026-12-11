@@ -25,9 +25,10 @@ before treating the scores as research results.
   area for unit u is the sum of overlap_area(u,g) times fraction(g).
   The row sum of the overlap matrix must match model topo_area within the
   configured relative tolerance (default 0.001; not evidence of physical
-  equivalence by itself). Incompatible units remain diagnostic-only; no row
-  renormalisation is applied. Columns exceeding complete geographic grid-cell
-  area are rejected.
+  equivalence by itself) for strict evaluation. Incompatible units remain
+  diagnostic-only; no row renormalisation is applied. Columns exceeding the
+  selected full-cell area by more than the configured tolerance are rejected;
+  all strict excess within tolerance is retained and flagged.
 - Both fractions use the model topo_area only after this support check.
   Reference area beyond that denominator (except numerical roundoff) is
   flagged and excluded. Ocean/land and wetland-process differences are not
@@ -70,6 +71,66 @@ Use the actual overlap-area unit and reference variable name. Inspect
 mapped/topo ratio, and area_support_eligible. If the grid or unit check fails,
 stop and inspect the source. Do not loosen tolerances just to obtain scores.
 
+### Legacy CoLM parameter files and area bases (Task 02B)
+
+Real routing parameters may declare `lon(nx)` and `lat(ny)`. The reader
+checks the coordinate variables against the canonical global grid rather
+than requiring dimensions literally named lon and lat.
+
+For a legacy `inpmat_area.units="1"` file, supply
+`--overlap-area-unit m2 --overlap-unit-override-reason "..." ` only when
+source evidence supports interpreting its raw values as square metres.
+The declared unit, chosen unit and reason are recorded. Other conflicts
+are rejected. This does not certify file provenance or change its metadata.
+
+The default `--grid-area-basis colm_sphere` retains R=6371220 m. The
+alternative `--grid-area-basis cama_rgetarea` uses the analytic approximation
+in [CaMa generate_inpmat.F90](https://github.com/global-hydrodynamics/CaMa-Flood_v4/blob/9f9660ff45f1362f1d185b7776a4258f04d1f2d6/map/src/src_param/generate_inpmat.F90#L319-L385):
+a=6378136 m, e2=0.00669447. This is a candidate full-cell area basis, not a
+reconstruction of the actual high-resolution grdare land-area product or
+Fortran pixel accumulation. No weight is changed, and the default tolerance
+remains 0.001. Inspect both ratios, strict excess flags and per-unit affected
+support in the audit outputs.
+
+The supplied CTL audit reported zero columns beyond 0.001 under the candidate
+CaMa formula, but 51,403 strictly above full-cell area (maximum ratio
+1.000229). The actual source file provenance and topo/mapped physical support
+were not established. The strict eligibility condition is unchanged.
+
+### Experimental reference-only preprocessing
+
+When physical support remains unresolved, the opt-in mode below estimates
+uniform-within-full-cell reference area on mapped support. It is not a
+model evaluation and does not require or imply `--confirm-support`.
+
+```bash
+python -m openbench.data.unitcatchment.cli \
+  --network /path/to/actual_river_network.nc \
+  --overlap-area-unit m2 \
+  --overlap-unit-override-reason "Legacy units=1; CaMa source supports m2, file provenance unresolved" \
+  --grid-area-basis cama_rgetarea \
+  --reference /path/to/GIEMS_MC_ISW_LowRes_2001_2005.nc \
+  --reference-var inund_sat_wetland_frac \
+  --experimental-reference-only \
+  --start 2001-07 --end 2001-07 \
+  --output-dir ./ucat_reference_experimental_200107
+```
+
+Omit the override reason for correctly labelled area units. Experimental mode
+writes `experimental_reference_area` for complete mapped coverage even
+when mapped and model areas differ, preserving the strict eligibility flag
+and the flag for intersecting strict column excess. It assumes the weights
+represent geographic area and reference fractions use the full-cell
+denominator. It neither proves those assumptions nor calculates a common
+fraction. It includes flagged within-tolerance strict excess, does not
+recover subgrid wetland distribution, and does not extrapolate missing data.
+No history or metrics are read/calculated; the output lacks the strict
+evaluator's required area/fraction variables. Do not rename it to bypass
+scoring safeguards. Allocation B remains external sensitivity analysis,
+not a production algorithm.
+
+### Strict evaluation
+
 Only after confirming the source/target support definitions and history
 provenance, run the independent evaluation, initially for a short period:
 
@@ -100,7 +161,9 @@ evaluation, extend the dates only after the pilot is scientifically validated.
 
 | Output | Meaning |
 | --- | --- |
-| network_support.nc | Static topology, support area and eligibility diagnostics |
+| network_support.nc | Static topology, both support areas, strict eligibility and column-excess flags |
+| grid_support.nc | Column coverage, both area-basis ratios, strict and beyond-tolerance excess flags |
+| experimental_reference_monthly.nc | Reference-only area estimate, coverage and support diagnostics; never scores |
 | simulation_monthly.nc | Monthly native area and common-denominator fraction |
 | reference_monthly.nc | Aggregated area/fraction, known area, valid area, coverage, flags |
 | scores_inundation_fraction.nc | Per-unit fraction metrics and score components |
@@ -129,9 +192,12 @@ python -m pytest tests/test_unitcatchment/ -q
 ```
 
 The tests use synthetic parameter, history and reference NetCDF files. They
-cover ordering, dimensions, bounds, area support, zero/missing masks,
-calendar completeness, ID alignment, existing metric reuse, and a CLI smoke
-test. Run these tests and the existing grid/station regression suite before
+cover ordering, real-format coordinate dimensions, explicit legacy unit
+interpretation, both area bases and excess flags, non-identity area
+aggregation, all-missing versus valid zero, strict versus experimental
+separation, bounds, calendar completeness, ID alignment, existing metric
+reuse, and CLI smoke tests. Task 02B does not change history time-window
+handling; actual window end/length validation remains a separate Task 02C. Run these tests and the existing grid/station regression suite before
 merging. Synthetic tests do not establish that a specific CTL network is
 scientifically suitable.
 

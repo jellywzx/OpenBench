@@ -11,6 +11,7 @@ import xarray as xr
 from scipy.sparse import csr_matrix
 
 EARTH_RADIUS_M = 6371220.0
+GRID_AREA_BASES = ("colm_sphere", "cama_rgetarea")
 
 
 @dataclass(frozen=True)
@@ -31,6 +32,11 @@ class UnitCatchmentNetwork:
     lon: np.ndarray
     overlap: csr_matrix
     fingerprint: str
+    grid_area_basis: str = "colm_sphere"
+    overlap_area_unit: str = "m2"
+    declared_overlap_area_unit: str = ""
+    overlap_unit_override_reason: str = ""
+    column_area_rtol: float = 1e-3
 
     @property
     def mapped_area_m2(self) -> np.ndarray:
@@ -43,13 +49,25 @@ class UnitCatchmentNetwork:
             "representative_lon": ("unitcatchment", self.lon[self.outlet_x]),
         }
 
-    def grid_area_m2(self) -> np.ndarray:
-        """Full spherical rectangular cell areas in canonical column order."""
+    def grid_area_m2(self, *, basis: str | None = None) -> np.ndarray:
+        """Full rectangular cell areas in canonical column order.
+
+        cama_rgetarea reproduces the analytic approximation in CaMa's
+        generate_inpmat.F90, not its single-precision pixel accumulation or
+        the separately supplied high-resolution grdare land-area product.
+        """
+        basis = self.grid_area_basis if basis is None else basis
         nlat, nlon = len(self.lat), len(self.lon)
-        edges = np.deg2rad(np.linspace(90.0, -90.0, nlat + 1))
-        band = EARTH_RADIUS_M**2 * (2.0 * np.pi / nlon) * (
-            np.sin(edges[:-1]) - np.sin(edges[1:])
-        )
+        sine = np.sin(np.deg2rad(np.linspace(90.0, -90.0, nlat + 1)))
+        dlon = 2.0 * np.pi / nlon
+        if basis == "colm_sphere":
+            band = EARTH_RADIUS_M**2 * dlon * (sine[:-1] - sine[1:])
+        elif basis == "cama_rgetarea":
+            a, e2 = 6378136.0, 0.00669447
+            f = sine * (1 + e2 * sine**2 / 2)
+            band = a**2 * (1 - e2) * dlon * (f[:-1] - f[1:])
+        else:
+            raise ValueError(f"Unknown grid area basis: {basis!r}")
         return np.repeat(band, nlon)
 
 
@@ -89,6 +107,8 @@ def read_colm_network(
     *,
     overlap_area_unit: str,
     area_rtol: float = 1e-3,
+    grid_area_basis: str = "colm_sphere",
+    overlap_unit_override_reason: str | None = None,
 ) -> UnitCatchmentNetwork:
     """Read native CoLM parameters without assuming overlap area equals topo_area.
 
@@ -96,20 +116,37 @@ def read_colm_network(
     global lon/lat dimension lengths, reads Fortran one-based indices, and
     numbers unit catchments by parameter row. The overlap-area unit must be
     supplied after checking the parameter product; it is never guessed.
+    An explicit reason is required to interpret a legacy units="1" overlap
+    variable as m2. It records an assumption, not verified provenance.
+    Only the column-capacity diagnostic changes with grid_area_basis; neither
+    the original weights nor the model denominator is rescaled.
     """
     if not np.isfinite(area_rtol) or not 0 <= area_rtol <= 0.01:
         raise ValueError("area_rtol must be between 0 and 0.01")
+    if grid_area_basis not in GRID_AREA_BASES:
+        raise ValueError(f"Unknown grid area basis: {grid_area_basis!r}")
+    overlap_area_unit = _area_unit(overlap_area_unit)
+    override_reason = (overlap_unit_override_reason or "").strip()
     path = Path(parameter_file)
     with xr.open_dataset(path, mask_and_scale=True) as ds:
         required = ("seq_x", "seq_y", "seq_next", "topo_area", "inpmat_x", "inpmat_y", "inpmat_area")
         absent = set(required) - set(ds.variables)
         if absent:
             raise ValueError(f"Missing CoLM parameters: {sorted(absent)}")
-        if "lon" not in ds.sizes or "lat" not in ds.sizes:
-            raise ValueError("CoLM parameters must define lon and lat dimensions")
-        nx, ny = ds.sizes["lon"], ds.sizes["lat"]
+        # CoLM ncio_inquire_length looks up lon/lat *variables*, not named
+        # dimensions. Real routing files can use lon(nx) and lat(ny).
+        if any(axis not in ds.variables or ds[axis].ndim != 1 for axis in ("lon", "lat")):
+            raise ValueError("CoLM parameters must define one-dimensional lon and lat variables")
+        if ds["lon"].dims == ds["lat"].dims:
+            raise ValueError("Expected distinct longitude and latitude dimensions")
+        nx, ny = ds["lon"].size, ds["lat"].size
         if nx < 2 or ny < 2:
             raise ValueError("Expected a global CoLM routing grid")
+        lat = 90.0 - (np.arange(ny) + 0.5) * 180.0 / ny
+        lon = -180.0 + (np.arange(nx) + 0.5) * 360.0 / nx
+        for axis, expected in (("lon", lon), ("lat", lat)):
+            if not np.allclose(ds[axis].values, expected, rtol=0.0, atol=1e-6):
+                raise ValueError(f"{axis}: parameter coordinates differ from CoLM's global grid/order")
         if ds["seq_x"].ndim != 1:
             raise ValueError("seq_x must have exactly one unit-catchment dimension")
         dim = ds["seq_x"].dims[0]
@@ -140,7 +177,14 @@ def read_colm_network(
         for name in ("inpmat_x", "inpmat_y"):
             if set(ds[name].dims) != {dim, part} or ds[name].ndim != 2:
                 raise ValueError(f"{name}: incompatible overlap dimensions")
-        area = _area_values(matrix.transpose(dim, part), overlap_area_unit)
+        declared_unit = str(matrix.attrs.get("units", "")).strip()
+        if override_reason:
+            if declared_unit != "1" or overlap_area_unit != "m2":
+                raise ValueError("Overlap unit override is only supported for legacy units='1' interpreted as m2")
+            # Preserve the raw numbers; no changes to the source metadata.
+            area = np.asarray(matrix.transpose(dim, part).values, dtype=np.float64)
+        else:
+            area = _area_values(matrix.transpose(dim, part), overlap_area_unit)
         mx = np.asarray(ds["inpmat_x"].transpose(dim, part).values)
         my = np.asarray(ds["inpmat_y"].transpose(dim, part).values)
         active = np.isfinite(area) & (area > 0)
@@ -164,14 +208,27 @@ def read_colm_network(
         if overlap.nnz != rows.size:
             raise ValueError("Duplicate positive unit-catchment/input-grid overlap entries")
 
-    # Match MOD_Grid.grid_define_by_ndims, not arbitrary coordinate labels.
-    lat = 90.0 - (np.arange(ny) + 0.5) * 180.0 / ny
-    lon = -180.0 + (np.arange(nx) + 0.5) * 360.0 / nx
     network = UnitCatchmentNetwork(
-        ids, x, y, downstream, topo_area, lat, lon, overlap, _file_hash(path)
+        ids,
+        x,
+        y,
+        downstream,
+        topo_area,
+        lat,
+        lon,
+        overlap,
+        _file_hash(path),
+        grid_area_basis=grid_area_basis,
+        overlap_area_unit=overlap_area_unit,
+        declared_overlap_area_unit=declared_unit,
+        overlap_unit_override_reason=override_reason,
+        column_area_rtol=area_rtol,
     )
     allocated = np.asarray(overlap.sum(axis=0)).ravel()
     full_area = network.grid_area_m2()
     if np.any(allocated > full_area * (1.0 + area_rtol)):
-        raise ValueError("Overlap column exceeds full grid-cell area; check area unit and duplicated coverage")
+        raise ValueError(
+            f"Overlap column exceeds {grid_area_basis} full grid-cell area beyond tolerance; "
+            "check area basis, unit and duplicated coverage"
+        )
     return network
