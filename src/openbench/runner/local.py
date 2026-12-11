@@ -370,6 +370,12 @@ def run_evaluation(
     resume: bool = False,
 ) -> dict[str, Any]:
     """Run evaluation with optional runner-level dask.distributed scheduling."""
+    from openbench.config.loader import has_unitcatchment_config
+
+    if has_unitcatchment_config(cfg):
+        from openbench.runner.unitcatchment import run_unitcatchment_project
+
+        return run_unitcatchment_project(cfg, force=force, comparison_only=comparison_only, resume=resume)
     project = getattr(cfg, "project", None)
     io_env_defaults = _local_attr("_io_env_defaults")(_local_attr("_project_io_config")(cfg))
     dask_config = _local_attr("_project_dask_config")(cfg)

@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import xarray as xr
 
-from openbench.data.time_utils import decode_nonstandard_time, normalize_cftime_axis
+from openbench.data.time_utils import decode_nonstandard_time, normalize_cftime_axis, resample_time
 
 
 def test_decode_nonstandard_te_month_axis_as_monthly_year():
@@ -214,3 +214,36 @@ def test_comparison_processing_stores_pandas_frequency(tmp_path, module_name, co
     }
 
     assert cls({"general": general}, [], []).compare_tim_res == expected
+
+
+@pytest.mark.parametrize("how", ["mean", "sum"])
+@pytest.mark.parametrize("single_per_period", [False, True])
+@pytest.mark.parametrize("dataset", [False, True])
+def test_shared_time_resampling_preserves_existing_reductions(how, single_per_period, dataset):
+    from openbench.data._processing_time_core import _resample
+    from openbench.util.groupby import without_flox
+
+    # The legacy entry point must use the same function, not a copied algorithm.
+    assert _resample is resample_time
+    dates = (
+        ["2004-01-16", "2004-02-15", "2004-03-16"]
+        if single_per_period
+        else ["2004-01-01", "2004-01-02", "2004-02-01"]
+    )
+    da = xr.DataArray(
+        [[1.0, np.nan], [3.0, 0.0], [5.0, np.nan]],
+        dims=("time", "unitcatchment"),
+        coords={"time": np.asarray(dates, dtype="datetime64[ns]"), "unitcatchment": [1, 2]},
+        name="area",
+        attrs={"units": "m2"},
+    )
+    # The same optimization must also work for ordinary gridded datasets.
+    if dataset:
+        data = da.rename({"unitcatchment": "lat"}).expand_dims(lon=[0.5]).transpose("time", "lat", "lon")
+        data = data.to_dataset()
+    else:
+        data = da
+    with without_flox():
+        expected = getattr(data.resample(time="MS"), how)()
+    xr.testing.assert_identical(resample_time(data, "MS", how), expected)
+    xr.testing.assert_identical(_resample(data, "MS", how), expected)

@@ -7,6 +7,7 @@ Public API:
 
 from __future__ import annotations
 
+import glob
 import logging
 import os
 import re
@@ -40,6 +41,14 @@ logger = logging.getLogger(__name__)
 
 VALID_TIME_ALIGNMENTS = {"intersection", "per_pair", "strict"}
 VALID_SIM_DATA_TYPES = {"grid", "stn"}
+# The third type is currently validated only as an opt-in variable-level
+# configuration preview. Do not add it to the legacy runtime choices.
+_UNITCATCHMENT_TYPE = "unitcatchment"
+_UNITCATCHMENT_PREVIEW_ERROR = (
+    "Unitcatchment configuration is preview-only for the generic loader/legacy adapter; "
+    "use load_config(..., allow_unitcatchment_preview=True) for inspection or "
+    "openbench check/run for the dedicated experimental runner"
+)
 VALID_PROJECT_WEIGHTS = {"none", "area", "mass"}
 VALID_REGRID_BACKENDS = {
     "openbench_conservative",
@@ -567,7 +576,13 @@ def _validated_variables_mapping(raw: Any, path: str, *, reference: bool = False
                 f"{path}.{var_name}.vertical_datum is reference-only; configure it on "
                 "Water_Surface_Elevation station observations, not simulation"
             )
-        allowed = _VARIABLE_OVERRIDE_KEYS | {"years", "vertical_datum"} if reference else _VARIABLE_OVERRIDE_KEYS
+        if reference and normalize_name(override.get("data_type")) == _UNITCATCHMENT_TYPE:
+            raise ConfigError(f"{path}.{var_name}.data_type: Unitcatchment is simulation-variable-only")
+        allowed = (
+            _VARIABLE_OVERRIDE_KEYS | {"years", "vertical_datum"}
+            if reference
+            else _VARIABLE_OVERRIDE_KEYS | {"unitcatchment"}
+        )
         _reject_unknown_keys(override, allowed, f"{path}.{var_name}")
         for field in ("station_dim", "station_id_var"):
             value = override.get(field)
@@ -682,11 +697,249 @@ def _validated_optional_number(raw: Any, path: str) -> float | int | None:
     return raw
 
 
-def load_config(path: str | Path) -> OpenBenchConfig:
+def _declares_unitcatchment(override: Any) -> bool:
+    return isinstance(override, dict) and (
+        normalize_name(override.get("data_type")) == _UNITCATCHMENT_TYPE or "unitcatchment" in override
+    )
+
+
+def has_unitcatchment_config(cfg: OpenBenchConfig) -> bool:
+    """Detect explicit UC configuration, including programmatic legacy bypasses."""
+    for entry in (getattr(cfg, "simulation", None) or {}).values():
+        if normalize_name(getattr(entry, "data_type", None)) == _UNITCATCHMENT_TYPE or any(
+            _declares_unitcatchment(value) for value in (getattr(entry, "variables", None) or {}).values()
+        ):
+            return True
+    for override in (getattr(getattr(cfg, "reference", None), "overrides", None) or {}).values():
+        if isinstance(override, dict) and (
+            _declares_unitcatchment(override)
+            or any(_declares_unitcatchment(value) for value in (override.get("variables") or {}).values())
+        ):
+            return True
+    return False
+
+
+def reject_unitcatchment_file_layout(entry: SimulationEntry, inline: dict[str, Any]) -> None:
+    """Do not let UC variables fall through legacy file discovery."""
+    if normalize_name(getattr(entry, "data_type", None)) == _UNITCATCHMENT_TYPE or _declares_unitcatchment(inline):
+        raise ConfigError(_UNITCATCHMENT_PREVIEW_ERROR)
+
+
+def reject_unintegrated_unitcatchment(cfg: OpenBenchConfig) -> None:
+    """Fail closed before entering the Grid/Station legacy adapter."""
+    if has_unitcatchment_config(cfg):
+        raise ConfigError(_UNITCATCHMENT_PREVIEW_ERROR)
+
+
+def _unitcatchment_path(value: Any, path: str, config_dir: Path, *, allow_glob: bool = False) -> str:
+    raw = _validated_required_string(value, path)
+    expanded = os.path.expanduser(os.path.expandvars(raw.strip()))
+    if (
+        "$" in expanded
+        or "\x00" in expanded
+        or "://" in expanded
+        or expanded.startswith("~")
+        or (not allow_glob and glob.has_magic(expanded))
+    ):
+        raise ConfigError(f"{path} must be a local path without unresolved variables or wildcards")
+    return os.path.abspath(os.path.join(config_dir, expanded))
+
+
+def _unitcatchment_choice(value: Any, path: str, allowed: set[str]) -> str:
+    return _validated_optional_choice(_validated_required_string(value, path), path, allowed)
+
+
+def _unitcatchment_month(value: Any, path: str, years: list[int]) -> str:
+    text = _validated_required_string(value, path)
+    if not re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])", text) or not years[0] <= int(text[:4]) <= years[1]:
+        raise ConfigError(f"{path} must be YYYY-MM within project.years")
+    return text
+
+
+def _unitcatchment_reference_binding(
+    raw: Any, path: str, config_dir: Path
+) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{path} must be a mapping")
+    _reject_unknown_keys(
+        raw,
+        {"reference_file", "fraction_var", "lat_name", "lon_name", "data_type", "tim_res", "denominator", "allocation"},
+        path,
+    )
+    result = {
+        "reference_file": _unitcatchment_path(raw.get("reference_file"), f"{path}.reference_file", config_dir),
+        "fraction_var": _validated_required_string(raw.get("fraction_var"), f"{path}.fraction_var"),
+        "lat_name": _validated_required_string(raw.get("lat_name", "lat"), f"{path}.lat_name"),
+        "lon_name": _validated_required_string(raw.get("lon_name", "lon"), f"{path}.lon_name"),
+        "data_type": _unitcatchment_choice(raw.get("data_type"), f"{path}.data_type", {"grid"}),
+        "tim_res": _unitcatchment_choice(raw.get("tim_res"), f"{path}.tim_res", {"month"}).title(),
+        "denominator": _unitcatchment_choice(
+            raw.get("denominator"), f"{path}.denominator", {"full_geographic_grid_cell"}
+        ),
+        "allocation": _unitcatchment_choice(
+            raw.get("allocation"), f"{path}.allocation", {"uniform_within_cell"}
+        ),
+    }
+    if len({"time", result["lat_name"], result["lon_name"]}) != 3:
+        raise ConfigError(f"{path}: reference latitude, longitude and time names must be distinct")
+    return result
+
+
+def _validate_unitcatchment_preview(cfg: OpenBenchConfig, *, config_dir: Path) -> None:
+    """Normalize only the explicitly requested UC blocks, after defaults merge.
+
+    This is a static contract, not data/provenance validation. Mixed variable
+    declarations are representable for future dispatch, but cannot execute yet.
+    """
+    project = cfg.project
+    if cfg.metrics != [] or cfg.scores != []:
+        raise ConfigError("Unitcatchment experimental preview requires explicit metrics: [] and scores: []")
+    if project.tim_res != "Month":
+        raise ConfigError("Unitcatchment experimental preview requires project.tim_res: Month")
+    if (
+        project.lat_range != [-90.0, 90.0]
+        or project.lon_range != [-180.0, 180.0]
+        or project.basin_mask is not None
+        or project.timezone not in (None, 0)
+    ):
+        raise ConfigError("Unitcatchment experimental preview requires global bounds, no basin mask and UTC")
+    if any(
+        (
+            project.unified_mask,
+            project.only_drawing,
+            project.generate_report,
+            project.IGBP_groupby,
+            project.PFT_groupby,
+            project.climate_zone_groupby,
+            cfg.comparison.enabled,
+            cfg.statistics.enabled,
+        )
+    ):
+        raise ConfigError(
+            "Unitcatchment experimental preview requires unified_mask, only_drawing, generate_report, "
+            "groupby, comparison and statistics to be disabled"
+        )
+
+    for label, entry in cfg.simulation.items():
+        if normalize_name(entry.data_type) == _UNITCATCHMENT_TYPE:
+            raise ConfigError(f"simulation.{label}.data_type: Unitcatchment is simulation-variable-only")
+        for variable, override in (entry.variables or {}).items():
+            if not _declares_unitcatchment(override):
+                continue
+            path = f"simulation.{label}.variables.{variable}"
+            if normalize_name(override.get("data_type")) != _UNITCATCHMENT_TYPE:
+                raise ConfigError(f"{path}: unitcatchment block requires data_type: unitcatchment")
+            if normalize_name(variable) != "inundation_area" or variable not in cfg.evaluation.variables:
+                raise ConfigError(f"{path}: only selected Inundation_Area is supported")
+            if normalize_name(entry.model) not in {"colm2024", "colm"}:
+                raise ConfigError(f"{path}: only the CoLM2024/CoLM native history adapter is supported")
+            _reject_unknown_keys(override, {"data_type", "unitcatchment", "varname", "varunit", "tim_res"}, path)
+            if override.get("varname", "f_floodarea") != "f_floodarea" or override.get("varunit", "m2") != "m2":
+                raise ConfigError(f"{path}: native area requires f_floodarea in m2")
+            block = override.get("unitcatchment")
+            block_path = f"{path}.unitcatchment"
+            if not isinstance(block, dict):
+                raise ConfigError(f"{block_path} must be a mapping")
+            _reject_unknown_keys(
+                block,
+                {
+                    "network_file", "history_glob", "history_frequency", "overlap_area_unit",
+                    "overlap_unit_override_reason", "grid_area_basis", "area_rtol", "mode", "start", "end", "references",
+                },
+                block_path,
+            )
+            area_unit = _unitcatchment_choice(
+                block.get("overlap_area_unit"), f"{block_path}.overlap_area_unit", {"m2", "km2"}
+            )
+            reason = block.get("overlap_unit_override_reason")
+            if reason is not None:
+                reason = _validated_required_string(reason, f"{block_path}.overlap_unit_override_reason").strip()
+                if area_unit != "m2":
+                    raise ConfigError(f"{block_path}: legacy overlap unit override requires m2")
+            frequency = _unitcatchment_choice(
+                block.get("history_frequency"), f"{block_path}.history_frequency", {"day", "month"}
+            )
+            native_tim_res = frequency.title()
+            if "tim_res" in override and _validated_optional_tim_res(override["tim_res"], f"{path}.tim_res") != native_tim_res:
+                raise ConfigError(f"{path}.tim_res conflicts with history_frequency")
+            start = _unitcatchment_month(
+                block.get("start", f"{project.years[0]:04d}-01"), f"{block_path}.start", project.years
+            )
+            end = _unitcatchment_month(
+                block.get("end", f"{project.years[1]:04d}-12"), f"{block_path}.end", project.years
+            )
+            if end < start:
+                raise ConfigError(f"{block_path}: end month precedes start month")
+            tolerance = _validated_optional_float_range(
+                block.get("area_rtol", 1e-3), f"{block_path}.area_rtol", lower=0.0, upper=0.01
+            )
+            if tolerance is None:
+                raise ConfigError(f"{block_path}.area_rtol must be a number")
+            reference_sources = cfg.reference.sources[variable]
+            selected = [reference_sources] if isinstance(reference_sources, str) else reference_sources
+            bindings = block.get("references")
+            if not isinstance(bindings, dict) or not bindings:
+                raise ConfigError(f"{block_path}.references must map each selected reference source to its binding")
+            for source in bindings:
+                if not isinstance(source, str):
+                    raise ConfigError(f"{block_path}.references keys must be source names")
+                _validate_path_safe_source_name(source, f"{block_path}.references.{source}")
+            normalized_keys = [normalize_name(source) for source in bindings]
+            if len(set(normalized_keys)) != len(normalized_keys) or set(normalized_keys) != set(map(normalize_name, selected)):
+                raise ConfigError(f"{block_path}.references must match the selected reference sources exactly")
+            canonical_bindings = {}
+            for source in selected:
+                key = get_mapping_key_case_insensitive(bindings, source)
+                binding = _unitcatchment_reference_binding(bindings[key], f"{block_path}.references.{source}", config_dir)
+                source_key = get_mapping_key_case_insensitive(cfg.reference.overrides, source)
+                source_override = cfg.reference.overrides.get(source_key, {})
+                var_overrides = source_override.get("variables") or {}
+                var_key = get_mapping_key_case_insensitive(var_overrides, variable)
+                var_override = var_overrides.get(var_key, {})
+                ref_type = var_override.get("data_type") or source_override.get("data_type")
+                ref_time = var_override.get("tim_res") or source_override.get("tim_res")
+                if ref_type is not None and normalize_name(ref_type) != "grid":
+                    raise ConfigError(f"{block_path}.references.{source}: only grid references are supported")
+                if ref_time is not None and normalize_name(ref_time) != "month":
+                    raise ConfigError(f"{block_path}.references.{source}: only monthly references are supported")
+                canonical_bindings[source] = binding
+            # Assign a new mapping: merged _defaults entries can otherwise
+            # share the same mutable override object across simulations.
+            entry.variables[variable] = dict(
+                data_type=_UNITCATCHMENT_TYPE,
+                varname="f_floodarea",
+                varunit="m2",
+                tim_res=native_tim_res,
+                unitcatchment={
+                    "network_file": _unitcatchment_path(block.get("network_file"), f"{block_path}.network_file", config_dir),
+                    "history_glob": _unitcatchment_path(
+                        block.get("history_glob"), f"{block_path}.history_glob", config_dir, allow_glob=True
+                    ),
+                    "history_frequency": frequency,
+                    "overlap_area_unit": area_unit,
+                    "overlap_unit_override_reason": reason,
+                    "grid_area_basis": _unitcatchment_choice(
+                        block.get("grid_area_basis", "colm_sphere"), f"{block_path}.grid_area_basis",
+                        {"colm_sphere", "cama_rgetarea"},
+                    ),
+                    "area_rtol": tolerance,
+                    "mode": _unitcatchment_choice(
+                        block.get("mode"), f"{block_path}.mode", {"experimental_area_match"}
+                    ),
+                    "start": start,
+                    "end": end,
+                    "references": canonical_bindings,
+                },
+            )
+
+
+def load_config(path: str | Path, *, allow_unitcatchment_preview: bool = False) -> OpenBenchConfig:
     """Load and validate an openbench.yaml config file.
 
     Args:
         path: Path to the YAML config file.
+        allow_unitcatchment_preview: Validate the experimental variable-level
+            schema without enabling any legacy runner, evaluation or drawing.
 
     Returns:
         Validated OpenBenchConfig instance.
@@ -727,7 +980,9 @@ def load_config(path: str | Path) -> OpenBenchConfig:
     if not isinstance(raw, dict):
         raise ConfigError(f"Config file must be a YAML mapping, got {type(raw).__name__}")
 
-    return _build_config(raw)
+    return _build_config(
+        raw, allow_unitcatchment_preview=allow_unitcatchment_preview, config_dir=resolved_path.parent
+    )
 
 
 def collect_include_files(path: str | Path) -> list[Path]:
@@ -770,7 +1025,12 @@ def collect_include_files(path: str | Path) -> list[Path]:
     return included
 
 
-def _build_config(raw: dict[str, Any]) -> OpenBenchConfig:
+def _build_config(
+    raw: dict[str, Any],
+    *,
+    allow_unitcatchment_preview: bool = False,
+    config_dir: Path | None = None,
+) -> OpenBenchConfig:
     """Build and validate an OpenBenchConfig from a raw dict."""
     _reject_unknown_keys(raw, _TOP_LEVEL_KEYS)
 
@@ -870,12 +1130,10 @@ def _build_config(raw: dict[str, Any]) -> OpenBenchConfig:
 
     metrics = _validated_optional_string_list(raw.get("metrics"), "metrics")
     scores = _validated_optional_string_list(raw.get("scores"), "scores")
-    if metrics == [] and scores == []:
-        raise ConfigError("metrics and scores cannot both be empty; select at least one evaluation output")
     comparison = _build_comparison(raw.get("comparison", {}))
     statistics = _build_statistics(raw.get("statistics", {}))
 
-    return OpenBenchConfig(
+    cfg = OpenBenchConfig(
         project=project,
         evaluation=evaluation,
         reference=reference,
@@ -885,6 +1143,13 @@ def _build_config(raw: dict[str, Any]) -> OpenBenchConfig:
         comparison=comparison,
         statistics=statistics,
     )
+    if has_unitcatchment_config(cfg):
+        _validate_unitcatchment_preview(cfg, config_dir=Path.cwd() if config_dir is None else config_dir)
+        if not allow_unitcatchment_preview:
+            raise ConfigError(_UNITCATCHMENT_PREVIEW_ERROR)
+    elif metrics == [] and scores == []:
+        raise ConfigError("metrics and scores cannot both be empty; select at least one evaluation output")
+    return cfg
 
 
 def _build_project(raw: dict[str, Any]) -> ProjectConfig:
@@ -1039,6 +1304,8 @@ def _validate_reference_overrides(raw: Any) -> dict[str, dict[str, Any]]:
         if not isinstance(override, dict):
             raise ConfigError(f"reference.overrides.{source} must be a mapping")
         _reject_unknown_keys(override, allowed_dataset, f"reference.overrides.{source}")
+        if normalize_name(override.get("data_type")) == _UNITCATCHMENT_TYPE:
+            raise ConfigError(f"reference.overrides.{source}.data_type: Unitcatchment is simulation-variable-only")
         if "root_dir" in override:
             _validated_required_string(override["root_dir"], f"reference.overrides.{source}.root_dir")
         if override.get("years") is not None:
