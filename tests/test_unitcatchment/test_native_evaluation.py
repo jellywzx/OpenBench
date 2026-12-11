@@ -929,3 +929,273 @@ def test_experimental_match_failed_write_cannot_mark_complete(tmp_path, experime
         service.write_experimental_area_match(products, output)
     assert json.loads((output / "summary.json").read_text())["status"] == "started"
     assert not (output / "matched_area.nc").exists()
+
+
+@pytest.fixture
+def integrated_uc_config(tmp_path, experimental_match_inputs):
+    import yaml
+
+    kwargs, products = experimental_match_inputs
+    raw = {
+        "project": {
+            "name": "native_runner",
+            "output_dir": str(tmp_path / "results"),
+            "years": [2001, 2001],
+            "tim_res": "Month",
+            "unified_mask": False,
+            "generate_report": False,
+        },
+        "evaluation": {"variables": ["Inundation_Area"]},
+        "reference": {"Inundation_Area": "ISW"},
+        "simulation": {
+            "CTL": {
+                "model": "CoLM2024",
+                "root_dir": str(tmp_path),
+                "variables": {
+                    "Inundation_Area": {
+                        "data_type": "unitcatchment",
+                        "unitcatchment": {
+                            "mode": "experimental_area_match",
+                            "network_file": str(kwargs["network_file"]),
+                            "history_glob": str(kwargs["history_files"][0]),
+                            "history_frequency": "month",
+                            "overlap_area_unit": "m2",
+                            "start": kwargs["start"],
+                            "end": kwargs["end"],
+                            "references": {
+                                "ISW": {
+                                    "reference_file": str(kwargs["reference_file"]),
+                                    "fraction_var": "isw",
+                                    "data_type": "grid",
+                                    "tim_res": "Month",
+                                    "denominator": "full_geographic_grid_cell",
+                                    "allocation": "uniform_within_cell",
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        },
+        "metrics": [],
+        "scores": [],
+    }
+    path = tmp_path / "integrated_uc.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    return path, raw, products
+
+
+def test_integrated_uc_check_and_dry_run_are_metadata_only(integrated_uc_config, monkeypatch):
+    from pathlib import Path
+
+    from click.testing import CliRunner
+
+    from openbench.cli.check import check
+    from openbench.cli.run import run
+    from openbench.runner import unitcatchment as uc_runner
+
+    path, raw, _ = integrated_uc_config
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Metadata-only check must not prepare full experimental area products")
+
+    monkeypatch.setattr(uc_runner, "prepare_experimental_area_match", forbidden)
+    cli = CliRunner()
+    result = cli.invoke(check, [str(path)])
+    assert result.exit_code == 0, result.output
+    assert "3 history windows, 3 months" in result.output
+    result = cli.invoke(run, [str(path), "--dry-run"])
+    assert result.exit_code == 0, result.output
+    assert "metadata checks passed" in result.output
+    assert not Path(raw["project"]["output_dir"]).exists()
+
+
+def test_integrated_uc_run_uses_service_and_isolated_products(integrated_uc_config, monkeypatch):
+    pytest.importorskip("netCDF4")
+    import json
+    from pathlib import Path
+
+    from click.testing import CliRunner
+
+    from openbench.cli.run import run
+    from openbench.runner import local, unitcatchment as uc_runner
+
+    path, raw, expected = integrated_uc_config
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Native experimental task must not enter the legacy runner or unified mask")
+
+    monkeypatch.setattr(local, "_run_evaluation_impl", forbidden)
+    monkeypatch.setattr(local, "_apply_unified_mask", forbidden)
+    cli = CliRunner()
+    result = cli.invoke(run, [str(path)])
+    assert result.exit_code == 0, result.output
+    assert "experimental area matching complete (no scoring)" in result.output
+    root = Path(raw["project"]["output_dir"]) / raw["project"]["name"]
+    manifest = json.loads((root / uc_runner.MANIFEST_NAME).read_text())
+    assert manifest["status"] == "complete"
+    assert manifest["scoring_performed"] is False
+    assert manifest["physical_support_user_confirmed"] is False
+    assert len(manifest["tasks"]) == 1
+    task = manifest["tasks"][0]
+    assert task["status"] == "complete"
+    assert len(task["task_signature"]) == 64
+    assert task["signature_payload"]["network_sha256"] == expected.spatial.network.fingerprint
+    assert task["signature_payload"]["inputs"]["reference"][0]["sample_sha256"]
+    output = root / "data/unitcatchment/Inundation_Area/CTL/ISW"
+    assert {entry.name for entry in output.iterdir()} == set(uc_runner.PRODUCTS)
+    with xr.open_dataset(output / "matched_area.nc", decode_timedelta=False) as matched:
+        xr.testing.assert_identical(matched, expected.matched)
+    assert not (root / "metrics").exists()
+    assert not (root / "scores").exists()
+    assert not (root / "figures").exists()
+    assert not (root / "run_manifest.json").exists()
+    assert task["summary"]["cache_reused"] is False
+    result = cli.invoke(run, [str(path)])
+    assert result.exit_code != 0
+    assert "new project directory" in result.output
+    assert json.loads((root / uc_runner.MANIFEST_NAME).read_text()) == manifest
+
+
+@pytest.mark.parametrize("flag", ["--resume", "--force", "--comparison-only", "--dump-config"])
+def test_integrated_uc_refuses_legacy_run_modes(integrated_uc_config, flag):
+    from pathlib import Path
+
+    from click.testing import CliRunner
+
+    from openbench.cli.run import run
+
+    path, raw, _ = integrated_uc_config
+    result = CliRunner().invoke(run, [str(path), flag])
+    assert result.exit_code != 0
+    assert "not support" in result.output
+    assert not Path(raw["project"]["output_dir"]).exists()
+
+
+@pytest.mark.parametrize("problem", ["mixed_variable", "mixed_simulation", "dask", "grid_resolution", "missing_history"])
+def test_integrated_uc_plan_fails_closed(integrated_uc_config, problem):
+    from pathlib import Path
+
+    from openbench.config.loader import ConfigError, _build_config
+    from openbench.runner.unitcatchment import plan_unitcatchment_tasks
+
+    _, raw, _ = integrated_uc_config
+    if problem == "mixed_variable":
+        raw["evaluation"]["variables"].append("GPP")
+        raw["reference"]["GPP"] = "GPP_ref"
+    elif problem == "mixed_simulation":
+        raw["simulation"]["Grid"] = {"model": "CoLM2024", "root_dir": "."}
+    elif problem == "dask":
+        raw["project"]["dask"] = {"enabled": True}
+    elif problem == "grid_resolution":
+        raw["project"]["grid_res"] = 0.25
+    elif problem == "missing_history":
+        raw["simulation"]["CTL"]["variables"]["Inundation_Area"]["unitcatchment"]["history_glob"] = "/missing/*.nc"
+    cfg = _build_config(raw, allow_unitcatchment_preview=True)
+    with pytest.raises(ConfigError):
+        plan_unitcatchment_tasks(cfg)
+    assert not Path(raw["project"]["output_dir"]).exists()
+
+
+def test_integrated_uc_multiple_pairs_are_separate(integrated_uc_config):
+    from copy import deepcopy
+
+    from openbench.config.loader import _build_config
+    from openbench.runner.unitcatchment import plan_unitcatchment_tasks
+
+    _, raw, _ = integrated_uc_config
+    block = raw["simulation"]["CTL"]["variables"]["Inundation_Area"]["unitcatchment"]
+    block["references"]["Second"] = deepcopy(block["references"]["ISW"])
+    raw["reference"]["Inundation_Area"] = ["ISW", "Second"]
+    raw["simulation"]["D"] = deepcopy(raw["simulation"]["CTL"])
+    cfg = _build_config(raw, allow_unitcatchment_preview=True)
+    _, _, tasks = plan_unitcatchment_tasks(cfg)
+    assert len(tasks) == 4
+    assert len({task["relative_output"] for task in tasks}) == 4
+    assert {task["kind"] for task in tasks} == {"unitcatchment_experimental_area_match"}
+
+
+def test_integrated_uc_signature_tracks_inputs_assumptions_and_network(integrated_uc_config):
+    from copy import deepcopy
+    from pathlib import Path
+
+    from openbench.config.loader import load_config
+    from openbench.runner.unitcatchment import _input_signatures, _signature, plan_unitcatchment_tasks
+
+    path, _, p = integrated_uc_config
+    cfg = load_config(path, allow_unitcatchment_preview=True)
+    _, _, tasks = plan_unitcatchment_tasks(cfg)
+    task = tasks[0]
+    inputs = _input_signatures(task["parameters"])
+    fingerprint = p.spatial.network.fingerprint
+    code = {"source_fingerprint": "test-code"}
+    digest, _ = _signature(task, inputs, fingerprint, code)
+    assert _signature(task, inputs, fingerprint, code)[0] == digest
+    modified = deepcopy(task)
+    modified["parameters"]["area_rtol"] = 0.002
+    assert _signature(modified, inputs, fingerprint, code)[0] != digest
+    assert _signature(task, inputs, "different network", code)[0] != digest
+    assert _signature(task, inputs, fingerprint, {"source_fingerprint": "new-code"})[0] != digest
+    reference = Path(task["parameters"]["reference_file"])
+    with reference.open("ab") as handle:
+        handle.write(b"changed input")
+    changed = _input_signatures(task["parameters"])
+    assert _signature(task, changed, fingerprint, code)[0] != digest
+
+
+def test_integrated_uc_failed_task_leaves_incomplete_manifest(integrated_uc_config, monkeypatch):
+    import json
+    from pathlib import Path
+
+    from openbench.config.loader import load_config
+    from openbench.runner import unitcatchment as uc_runner
+
+    path, raw, _ = integrated_uc_config
+    cfg = load_config(path, allow_unitcatchment_preview=True)
+
+    def fail_write(*args, **kwargs):
+        raise OSError("synthetic integrated writer failure")
+
+    monkeypatch.setattr(uc_runner, "write_experimental_area_match", fail_write)
+    with pytest.raises(OSError, match="synthetic integrated writer failure"):
+        uc_runner.run_unitcatchment_project(cfg)
+    root = Path(raw["project"]["output_dir"]) / raw["project"]["name"]
+    manifest = json.loads((root / uc_runner.MANIFEST_NAME).read_text())
+    assert manifest["status"] == "failed"
+    assert manifest["tasks"][0]["status"] == "failed"
+    assert not (root / "metrics").exists()
+    assert not (root / "scores").exists()
+
+
+def test_integrated_uc_detects_input_change_before_write(integrated_uc_config, monkeypatch):
+    import json
+    from pathlib import Path
+
+    from openbench.config.loader import load_config
+    from openbench.runner import unitcatchment as uc_runner
+
+    path, raw, products = integrated_uc_config
+    cfg = load_config(path, allow_unitcatchment_preview=True)
+
+    def changed_input(**kwargs):
+        with Path(kwargs["reference_file"]).open("ab") as handle:
+            handle.write(b"changed while reading")
+        return products
+
+    monkeypatch.setattr(uc_runner, "prepare_experimental_area_match", changed_input)
+    with pytest.raises(OSError, match="signatures changed"):
+        uc_runner.run_unitcatchment_project(cfg)
+    root = Path(raw["project"]["output_dir"]) / raw["project"]["name"]
+    manifest = json.loads((root / uc_runner.MANIFEST_NAME).read_text())
+    assert manifest["status"] == "failed"
+    assert not (root / "data").exists()
+
+
+def test_integrated_uc_legacy_project_collision(tmp_path):
+    from openbench.config.loader import ConfigError
+    from openbench.runner.unitcatchment import MANIFEST_NAME, reject_legacy_output_collision
+
+    reject_legacy_output_collision(tmp_path)
+    (tmp_path / MANIFEST_NAME).write_text('{"status": "failed"}')
+    with pytest.raises(ConfigError, match="separate Grid/Station project"):
+        reject_legacy_output_collision(tmp_path)

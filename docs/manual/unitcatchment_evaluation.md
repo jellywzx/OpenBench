@@ -293,11 +293,11 @@ cfg = load_config("unitcatchment.yaml", allow_unitcatchment_preview=True)
 options = cfg.simulation["CTL"].variables["Inundation_Area"]["unitcatchment"]
 ```
 
-Normal `load_config`, `openbench check`, `openbench run` and the legacy
-adapter refuse this configuration until a dedicated runner dispatch is
-implemented. The opt-in is a static schema check, not an execution flag
-or a physical-support confirmation. Use the standalone experimental
-area-match command for actual preprocessing in this stage.
+The generic `load_config` default and legacy adapter still refuse
+Unitcatchment; the dedicated `openbench check` and `openbench run`
+commands now opt into the validated schema and dispatch to a separate
+experimental runner (Tasks 07C-E). The preview flag by itself is a
+static schema check, not a physical-support confirmation.
 
 ```yaml
 project:
@@ -378,8 +378,87 @@ whether that override is needed.
 For this preview require explicit empty metrics and scores, Month target,
 global bounds, UTC, no basin mask, no unified grid mask, no groupby,
 drawing-only, comparison, statistics or automatic report. These
-restrictions are temporary until separate task/output routing is
-implemented. No normal runner, cache, drawing or scoring path is enabled.
+restrictions also apply to the dedicated experimental runner. Mixed
+Grid/Station scoring runs are not enabled. No legacy cache, drawing or
+scoring path is enabled.
+
+### Integrated experimental project (Tasks 07C-E)
+
+Save the YAML example above as `unitcatchment.yaml`, with actual paths.
+The output project directory must not already exist.
+
+```bash
+openbench check unitcatchment.yaml
+openbench run unitcatchment.yaml --dry-run
+openbench run unitcatchment.yaml
+```
+
+The first two commands validate the explicit schema, file presence,
+network and reference-grid metadata, requested reference months and
+actual native history windows. They inspect the flood variable headers
+but do not read all flood/fraction values, prove per-unit coverage,
+create outputs or calculate scores. The run uses the same public
+`run_evaluation` entry point as ordinary projects, but dispatches before
+legacy adapter bindings or Dask setup. The Task 07A service performs the
+actual data-value, coverage and pairing checks.
+
+Only a dedicated Inundation_Area project with explicit native settings
+for every selected simulation is supported. Multiple simulations and
+reference bindings run serially, with a separate product directory for
+each pair; no cross-pair reference deduplication or common-mask
+computation is performed. Other variables may be declared in the
+source but may not be selected together with Unitcatchment in this
+initial runner. Use separate project names for Grid/Station runs.
+
+Require explicit empty metrics and scores, a global monthly project,
+UTC, disabled unified grid mask, comparison/statistics/groupby/report
+and drawing-only. Omit target grid_res, project.weight, reference.overrides and Dask;
+explicit reference bindings bypass the registry. `--force`,
+`--resume`, `--comparison-only`, `--dump-config` and strict-reference
+mode are unsupported. The native block governs history layout and
+period, not the source-level prefix, suffix, root directory or default
+time offset. Pairwise matching uses exact requested months regardless
+of generic grid time-alignment settings. The runner is serial; generic
+grid worker-count and IO batching settings are not applied.
+
+Output layout:
+
+```text
+<output_dir>/<project.name>/
+  unitcatchment_run_manifest.json
+  data/unitcatchment/Inundation_Area/<sim>/<ref>/
+    network_support.nc
+    grid_support.nc
+    simulation_monthly.nc
+    experimental_reference_monthly.nc
+    matched_area.nc
+    summary.json
+```
+
+The project manifest records normalized configuration, per-pair
+parameters and assumed reference definition, the actual full network
+SHA-256, sampled history/reference file digests with size and file
+timestamps, shared source-code and numeric-stack fingerprints, and
+an audit-only task signature. Input signatures are rechecked after
+processing; sampled digests do not prove immutable file contents.
+No cache reuse is authorized by these signatures. Existing projects
+are refused rather than silently overwritten or resumed. Legacy
+runner output cannot reuse an existing native project name. Atomic
+writes and per-pair output checks precede the project complete status;
+a failed project may contain partial products or completed earlier
+pairs, but never a project complete manifest.
+
+The integrated result remains an experimental area comparison, not
+physical support confirmation, a formal metric, score, or ranking.
+Task 07E requires actual server-side regression and single-month
+round-trip comparison with the previously validated standalone products.
+Use `scripts/validate_unitcatchment_project.py` with the actual YAML,
+`--baseline-simulation` and `--baseline-reference` from the earlier pilot;
+optionally supply four expected unit-month counts with
+`--expected-counts PAIRED STRICT OUTSIDE COLUMN_EXCESS`. It runs
+check, dry-run and execution via the current Python interpreter, then
+compares the areas, coverage, time counts and support flags exactly.
+Use a new project name. The script never computes scores.
 
 ### Strict evaluation
 

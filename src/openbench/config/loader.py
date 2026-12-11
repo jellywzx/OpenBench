@@ -45,9 +45,9 @@ VALID_SIM_DATA_TYPES = {"grid", "stn"}
 # configuration preview. Do not add it to the legacy runtime choices.
 _UNITCATCHMENT_TYPE = "unitcatchment"
 _UNITCATCHMENT_PREVIEW_ERROR = (
-    "Unitcatchment configuration is preview-only until its runner is integrated; "
-    "use load_config(..., allow_unitcatchment_preview=True) for validation or "
-    "the standalone --experimental-area-match CLI for processing"
+    "Unitcatchment configuration is preview-only for the generic loader/legacy adapter; "
+    "use load_config(..., allow_unitcatchment_preview=True) for inspection or "
+    "openbench check/run for the dedicated experimental runner"
 )
 VALID_PROJECT_WEIGHTS = {"none", "area", "mass"}
 VALID_REGRID_BACKENDS = {

@@ -51,9 +51,10 @@ def run(config, dry_run, cores, variables, remote, dump_config, comparison_only,
     """
     _use_file_only_matplotlib_backend()
     from openbench.config import ConfigError, load_config
+    from openbench.config.loader import has_unitcatchment_config
 
     try:
-        cfg = load_config(config)
+        cfg = load_config(config, allow_unitcatchment_preview=True)
     except ConfigError as e:
         raise click.ClickException(f"Config error: {e}") from e
 
@@ -71,6 +72,32 @@ def run(config, dry_run, cores, variables, remote, dump_config, comparison_only,
         cfg.project.output_dir = _expand_path_value(output_dir)
     if variables:
         cfg.evaluation.variables = resolve_variable_filters(variables, cfg.evaluation.variables)
+
+    if has_unitcatchment_config(cfg):
+        from openbench.runner.unitcatchment import preflight_unitcatchment
+
+        if dump_config:
+            raise click.ClickException("Unitcatchment writes its own canonical manifest; --dump-config is not supported")
+        try:
+            if dry_run:
+                result = preflight_unitcatchment(cfg, force=force, comparison_only=comparison_only, resume=resume)
+                click.secho("Unitcatchment dry run: metadata checks passed (no scoring)", bold=True)
+                click.echo(f"  Tasks: {len(result['tasks'])}")
+                click.echo(f"  Output: {result['output_dir']}")
+                return
+            from openbench.runner.local import run_evaluation
+
+            result = run_evaluation(cfg, force=force, comparison_only=comparison_only, resume=resume)
+        except (ConfigError, ValueError, OSError, KeyError) as exc:
+            raise click.ClickException(f"Unitcatchment: {exc}") from exc
+        click.secho("Unitcatchment experimental area matching complete (no scoring)", fg="green", bold=True)
+        click.echo(f"  Tasks: {len(result['matched'])}")
+        click.echo(f"  Output: {result['output_dir']}")
+        return
+
+    legacy_output = Path(cfg.project.output_dir) / cfg.project.name
+    if (legacy_output / "unitcatchment_run_manifest.json").exists():
+        raise click.ClickException("Use a separate Grid/Station project name; this is a Unitcatchment project")
 
     missing_refs = [var for var in cfg.evaluation.variables if not cfg.reference.sources.get(var)]
     if missing_refs:
