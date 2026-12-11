@@ -8,6 +8,8 @@ from pathlib import Path
 import numpy as np
 import xarray as xr
 
+from openbench.data.time_utils import resample_time
+
 from .network import UnitCatchmentNetwork, _area_values
 from .temporal import (
     audit_history_windows,
@@ -38,6 +40,58 @@ def _extract(da: xr.DataArray, network: UnitCatchmentNetwork, indices) -> xr.Dat
     ).transpose("time", "unitcatchment")
 
 
+def _read_native_records(
+    path: str,
+    records,
+    network: UnitCatchmentNetwork,
+    *,
+    frequency: str,
+    area_var: str,
+    fraction_var: str,
+) -> tuple[xr.DataArray, float]:
+    """Extract and validate paired native records for one month/file."""
+    topo = network.topo_area_m2
+    valid_topo = np.isfinite(topo) & (topo > 0)
+    records = records.reset_index(drop=True)
+    take = records["record_index"].to_numpy(dtype=np.int64)
+    with xr.open_dataset(path, mask_and_scale=True, decode_timedelta=False) as ds:
+        _check_history_grid(ds, network)
+        # Recheck time metadata in the same open file used for extraction.
+        current = history_windows(ds, frequency=frequency, source=path).iloc[take].reset_index(drop=True)
+        if not current.equals(records):
+            raise ValueError(f"{path}: history time metadata changed after audit")
+        for name in (area_var, fraction_var):
+            if name not in ds:
+                raise ValueError(f"{path}: missing {name}")
+        reject_zero_fill(ds[area_var])
+        check_fraction(ds[fraction_var], native=True)
+        areas = _area_values(_extract(ds[area_var], network, take), "m2")
+        fractions = checked_fraction_values(_extract(ds[fraction_var], network, take).values, fraction_var)
+        if np.any(np.isinf(areas) | (areas < 0)):
+            raise ValueError(f"{path}: invalid native flood area")
+        area_valid = np.isfinite(areas)
+        frac_valid = np.isfinite(fractions)
+        if np.any((area_valid != frac_valid) & valid_topo[None, :]):
+            raise ValueError(f"{path}: inconsistent area/fraction masks on positive topo_area")
+        if np.any((areas > 0) & ~valid_topo[None, :]):
+            raise ValueError(f"{path}: positive flood area with no positive topo_area")
+        paired = area_valid & frac_valid & valid_topo[None, :]
+        ratio = np.divide(areas, topo[None, :], out=np.full_like(areas, np.nan), where=paired)
+        if not np.allclose(ratio[paired], fractions[paired], rtol=1e-5, atol=1e-8):
+            raise ValueError(f"{path}: f_floodarea / topo_area disagrees with f_floodfrc")
+        if np.any(ratio[paired] > 1.0 + 1e-7):
+            raise ValueError(f"{path}: reconstructed native fraction exceeds 1")
+        max_error = float(np.max(np.abs(ratio[paired] - fractions[paired]))) if paired.any() else 0.0
+    data = xr.DataArray(
+        np.where(paired, areas, np.nan),
+        dims=("time", "unitcatchment"),
+        coords={"time": records["window_start"].to_numpy(), "unitcatchment": network.ids},
+        name="inundation_area",
+        attrs={"units": "m2"},
+    )
+    return data, max_error
+
+
 def read_colm_history(
     history_files: Iterable[str | Path],
     network: UnitCatchmentNetwork,
@@ -52,8 +106,8 @@ def read_colm_history(
 
     Require actual window-end and elapsed-second metadata, verified against
     complete Gregorian natural days/months. Reject gaps, overlaps and short
-    windows before reading any flood values. Use canonical calendar duration
-    weights after validation (equal daily weights, one record per month).
+    windows before reading any flood values. Reuse OpenBench's shared time
+    resampler after validation (equal-duration days, one record per month).
     Incomplete per-unit coverage remains missing. File-level window length
     cannot prove internal substep coverage for each unit. No interpolation,
     area redistribution or missing-value filling is used.
@@ -62,9 +116,7 @@ def read_colm_history(
         raise ValueError("frequency must be day or month")
     months = requested_months(start, end)
     n = len(network.ids)
-    sums = np.zeros((len(months), n), dtype=np.float64)
     counts = np.zeros((len(months), n), dtype=np.uint16)
-    observed = np.zeros(len(months), dtype=np.int64)
     expected = months.days_in_month.to_numpy() if frequency == "day" else np.ones(len(months), dtype=int)
     expected_seconds = months.days_in_month.to_numpy(dtype=np.int64) * 86400
     month_lookup = {month: i for i, month in enumerate(months)}
@@ -73,50 +125,36 @@ def read_colm_history(
     topo = network.topo_area_m2
     valid_topo = np.isfinite(topo) & (topo > 0)
     max_error = 0.0
-    for path, records in windows.groupby("source_file", sort=False):
-        records = records.reset_index(drop=True)
-        take = records["record_index"].to_numpy(dtype=np.int64)
-        with xr.open_dataset(path, mask_and_scale=True, decode_timedelta=False) as ds:
-            _check_history_grid(ds, network)
-            # Recheck time metadata in the same open file used for extraction.
-            current = history_windows(ds, frequency=frequency, source=path).iloc[take].reset_index(drop=True)
-            if not current.equals(records):
-                raise ValueError(f"{path}: history time metadata changed after audit")
-            periods = records["window_start"].dt.to_period("M")
-            durations = records["calendar_window_seconds"].to_numpy()
-            for name in (area_var, fraction_var):
-                if name not in ds:
-                    raise ValueError(f"{path}: missing {name}")
-            reject_zero_fill(ds[area_var])
-            check_fraction(ds[fraction_var], native=True)
-            areas = _area_values(_extract(ds[area_var], network, take), "m2")
-            fractions = checked_fraction_values(_extract(ds[fraction_var], network, take).values, fraction_var)
-            if np.any(np.isinf(areas) | (areas < 0)):
-                raise ValueError(f"{path}: invalid native flood area")
-            area_valid = np.isfinite(areas)
-            frac_valid = np.isfinite(fractions)
-            if np.any((area_valid != frac_valid) & valid_topo[None, :]):
-                raise ValueError(f"{path}: inconsistent area/fraction masks on positive topo_area")
-            if np.any((areas > 0) & ~valid_topo[None, :]):
-                raise ValueError(f"{path}: positive flood area with no positive topo_area")
-            paired = area_valid & frac_valid & valid_topo[None, :]
-            ratio = np.divide(areas, topo[None, :], out=np.full_like(areas, np.nan), where=paired)
-            if not np.allclose(ratio[paired], fractions[paired], rtol=1e-5, atol=1e-8):
-                raise ValueError(f"{path}: f_floodarea / topo_area disagrees with f_floodfrc")
-            if np.any(ratio[paired] > 1.0 + 1e-7):
-                raise ValueError(f"{path}: reconstructed native fraction exceeds 1")
-            if paired.any():
-                max_error = max(max_error, float(np.max(np.abs(ratio[paired] - fractions[paired]))))
-            for j, month in enumerate(periods):
-                i = month_lookup[month]
-                observed[i] += 1
-                sums[i] += np.where(paired[j], areas[j] * durations[j], 0.0)
-                counts[i] += paired[j].astype(np.uint16)
-    if not np.array_equal(observed, expected):
-        bad = [str(months[i]) for i in np.flatnonzero(observed != expected)]
-        raise ValueError(f"Incomplete native calendar months: {bad}")
+    areas = np.full((len(months), n), np.nan, dtype=np.float64)
+    # Keep at most one calendar month of native daily records in memory.
+    # Window validation guarantees equal-duration days (or one monthly mean),
+    # so the original OpenBench arithmetic mean is the correct reduction.
+    for month, monthly_records in windows.groupby(windows["window_start"].dt.to_period("M"), sort=True):
+        i = month_lookup[month]
+        chunks = []
+        for path, records in monthly_records.groupby("source_file", sort=False):
+            data, error = _read_native_records(
+                path,
+                records,
+                network,
+                frequency=frequency,
+                area_var=area_var,
+                fraction_var=fraction_var,
+            )
+            chunks.append(data)
+            max_error = max(max_error, error)
+        values = xr.concat(chunks, dim="time").sortby("time") if len(chunks) > 1 else chunks[0].sortby("time")
+        if values.sizes["time"] != expected[i]:
+            raise ValueError(f"Incomplete native calendar month: {month}")
+        monthly = resample_time(values, "MS", "mean")
+        if monthly.sizes["time"] != 1 or monthly.time.values[0] != month.start_time.to_datetime64():
+            raise ValueError(f"Unexpected resampled calendar month: {month}")
+        counts[i] = values.count("time").values
+        # Preserve the existing native strict completeness policy; do not
+        # change the general OpenBench default for ordinary resampling.
+        complete_month = (counts[i] == expected[i]) & valid_topo
+        areas[i] = np.where(complete_month, monthly.isel(time=0).values, np.nan)
     complete = (counts == expected[:, None]) & valid_topo[None, :]
-    areas = np.divide(sums, expected_seconds[:, None], out=np.full_like(sums, np.nan), where=complete)
     # Nominal time represented by finite records, not a per-unit substep audit.
     record_seconds = np.full(len(months), 86400, dtype=np.int64) if frequency == "day" else expected_seconds
     valid_seconds = counts.astype(np.int64) * record_seconds[:, None]
@@ -140,7 +178,8 @@ def read_colm_history(
         attrs={
             "network_sha256": network.fingerprint,
             "native_history_frequency": frequency,
-            "time_assumption": "verified Gregorian natural day/month windows; canonical calendar duration weights",
+            "time_assumption": "verified Gregorian natural day/month windows; shared OpenBench mean",
+            "history_resampling_method": "openbench.data.time_utils.resample_time(time=MS, how=mean)",
             "history_window_metadata_policy": "required elapsed seconds and actual end minutes; no inferred windows",
             "history_window_coverage_note": "file-level duration does not establish per-unit internal substep coverage",
             "history_window_max_duration_error_seconds": float(

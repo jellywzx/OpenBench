@@ -254,6 +254,7 @@ def run(args: argparse.Namespace) -> dict:
             paired_unit_month_count=int(paired.sum()),
             max_native_fraction_identity_error=float(sim.attrs["max_native_fraction_identity_error"]),
             history_window_metadata_policy=sim.attrs["history_window_metadata_policy"],
+            history_resampling_method=sim.attrs["history_resampling_method"],
             history_window_max_duration_error_seconds=float(sim.attrs["history_window_max_duration_error_seconds"]),
             missing_reference_unit_months=int(np.isnan(ref["inundation_fraction"].values).sum()),
         )

@@ -578,3 +578,35 @@ def test_cli_time_audit_needs_no_spatial_data_or_flood_values(tmp_path, network)
     monthly = pd.read_csv(output / "history_monthly_coverage.csv")
     assert monthly.record_count.iloc[0] == 28
     assert monthly.calendar_seconds.iloc[0] == 28 * 86400
+
+
+def test_native_history_reuses_shared_resampler_across_files_and_months(tmp_path, network, monkeypatch):
+    import openbench.data.unitcatchment.colm_reader as reader
+    from openbench.data.time_utils import resample_time
+
+    dates = pd.date_range("2004-02-01", "2004-03-31", freq="D")
+    # First unit varies within each month; second is dry; third lacks one day.
+    areas = np.column_stack((dates.day.to_numpy(dtype=float), np.zeros(len(dates)), np.ones(len(dates))))
+    areas[30, 2] = np.nan
+    ds = _history_ds(network, dates, areas, frequency="day")
+    first = tmp_path / "a.nc"
+    second = tmp_path / "b.nc"
+    # The first file spans two months; the second continues March.
+    ds.isel(time=slice(0, 35)).to_netcdf(first)
+    ds.isel(time=slice(35, None)).to_netcdf(second)
+    calls = []
+
+    def tracked_resample(data, freq, how):
+        calls.append((data.sizes["time"], freq, how))
+        return resample_time(data, freq, how)
+
+    assert reader.resample_time is resample_time
+    monkeypatch.setattr(reader, "resample_time", tracked_resample)
+    result = reader.read_colm_history([second, first], network, start="2004-02", end="2004-03", frequency="day")
+    assert calls == [(29, "MS", "mean"), (31, "MS", "mean")]
+    np.testing.assert_allclose(result.inundation_area, [[15.0, 0.0, 1.0], [16.0, 0.0, np.nan]], equal_nan=True)
+    np.testing.assert_array_equal(result.history_valid_count, [[29, 29, 29], [31, 31, 30]])
+    np.testing.assert_array_equal(
+        result.history_valid_seconds, np.array([[29, 29, 29], [31, 31, 30]]) * 86400
+    )
+    assert "time_utils.resample_time" in result.attrs["history_resampling_method"]

@@ -42,8 +42,9 @@ before treating the scores as research results.
 - Native history must contain both f_floodarea (m2) and f_floodfrc (0–1);
   the reader checks their identity against topo_area. The legacy label
   `100%` is accepted only for the native fraction with this numeric identity
-  check. Daily means are combined using verified calendar-window durations,
-  never summed as areas. Monthly means are retained. Require Gregorian
+  check. After verifying equal-duration natural days, daily means are
+  reduced with OpenBench's existing shared time resampler, never summed
+  as areas. Monthly means are retained. Require Gregorian
   datetime64 plus history_window_seconds and history_window_end_minutes.
   Reject missing metadata, non-calendar windows, duplicates, gaps and
   inconsistent labels before reading flood values. Incomplete per-unit
@@ -172,10 +173,17 @@ For monthly output the corresponding audit expects 60 windows. A failed
 audit must be investigated rather than bypassed by changing time labels or
 dropping restart records arbitrarily.
 
-For extraction, canonical durations are used as weights only after the
-actual window length and end have been validated. Equal complete daily
-windows therefore reduce to an arithmetic mean; the single complete
-monthly record retains its mean. The history metadata provide a file-level
+For extraction, the window audit guarantees equal-duration complete
+natural days (or one complete monthly record). The native reader therefore
+reuses the ordinary OpenBench arithmetic-mean reduction, rather than
+maintaining a separate duration-weighted monthly averaging implementation.
+The original resampling and same-frequency optimization have been moved
+unchanged to `openbench.data.time_utils.resample_time`; grid processing
+calls the same function through its existing entry point. The native
+reader reads and aggregates one calendar month at a time to avoid
+materializing an entire multi-year daily array. Files spanning multiple
+months may be reopened. The strict per-unit complete-record mask is
+applied separately, so generic grid missing-value semantics are unchanged. The history metadata provide a file-level
 window and cannot prove that every internal time step for every unit is
 valid. The reader reports finite paired record counts and the nominal
 calendar duration they represent, not independently measured per-unit
@@ -257,8 +265,10 @@ separation, bounds, calendar completeness, ID alignment, existing metric
 reuse, and CLI smoke tests. Task 02C adds nonconstant daily means, a leap
 February, actual fixed-offset monthly labels, all-missing versus dry,
 missing/incorrect/shifted window metadata, cross-file overlaps and gaps,
-and the metadata-only CLI. Run these tests and the existing grid/station
-regression suite before merging. Synthetic tests do not establish that a specific CTL network is
+and the metadata-only CLI. The follow-up refactor adds shared-resampler
+equivalence checks (mean/sum, arrays/datasets and same-frequency relabeling)
+and a multi-month, multi-file native aggregation test. Run these tests and
+the existing grid/station regression suite before merging. Synthetic tests do not establish that a specific CTL network is
 scientifically suitable.
 
 Future work: verified overlap weights for different grids, actual regional
