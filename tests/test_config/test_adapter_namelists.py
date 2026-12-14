@@ -641,11 +641,17 @@ def test_station_min_year_threshold_counts_inclusive_years(tmp_path):
     assert list(info.stn_list["ID"]) == ["US-ARM"]
 
 
-def test_integration_fixture_uses_lowres_registry_root_without_duplicate_category():
-    fixture = Path("test_data/openbench.yaml")
-    if not fixture.exists():
-        pytest.skip("local integration fixture is not present")
+def test_integration_fixture_uses_lowres_registry_root_without_duplicate_category(monkeypatch, tmp_path):
+    import openbench.data.registry.manager as registry_manager
 
+    # Exercise the actual bundled registry and YAML-to-namelist path without
+    # relying on a gitignored developer config or a local reference dataset.
+    reference_root = tmp_path / "OpenBench-wei" / "dataset" / "Reference"
+    monkeypatch.setenv("OPENBENCH_REF_ROOT", str(reference_root))
+    registry = registry_manager.RegistryManager(user_dir=tmp_path / "isolated_registry")
+    monkeypatch.setattr(registry_manager, "get_registry", lambda: registry)
+
+    fixture = Path(__file__).parent / "fixtures" / "minimal.yaml"
     cfg = load_config(fixture)
 
     _, ref_nml, _ = build_legacy_namelists(cfg)

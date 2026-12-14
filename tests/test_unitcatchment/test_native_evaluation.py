@@ -1018,7 +1018,8 @@ def test_integrated_uc_run_uses_service_and_isolated_products(integrated_uc_conf
     from click.testing import CliRunner
 
     from openbench.cli.run import run
-    from openbench.runner import local, unitcatchment as uc_runner
+    from openbench.runner import local
+    from openbench.runner import unitcatchment as uc_runner
 
     path, raw, expected = integrated_uc_config
 

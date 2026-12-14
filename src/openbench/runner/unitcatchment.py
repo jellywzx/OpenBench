@@ -127,7 +127,9 @@ def plan_unitcatchment_tasks(
     if cfg.reference.overrides:
         raise ConfigError("Unitcatchment uses explicit pair-specific reference bindings; omit reference.overrides")
     if not cfg.simulation or len(cfg.evaluation.variables) != 1:
-        raise ConfigError("Unitcatchment execution requires a dedicated Inundation_Area-only project; mixed runs are not supported")
+        raise ConfigError(
+            "Unitcatchment execution requires a dedicated Inundation_Area-only project; mixed runs are not supported"
+        )
     item = cfg.evaluation.variables[0]
     if not isinstance(item, str) or normalize_name(item) != "inundation_area":
         raise ConfigError("Unitcatchment execution requires a dedicated Inundation_Area-only project")
@@ -159,7 +161,8 @@ def plan_unitcatchment_tasks(
         inline = get_mapping_value_case_insensitive(entry.variables or {}, item)
         if not isinstance(inline, dict) or inline.get("data_type") != "unitcatchment":
             raise ConfigError(
-                f"{item}/{label}: every selected simulation must explicitly use unitcatchment; mixed runs are not supported"
+                f"{item}/{label}: every selected simulation must explicitly use unitcatchment; "
+                "mixed runs are not supported"
             )
         block = inline["unitcatchment"]
         network = _existing_file(block["network_file"], f"{label} network")
