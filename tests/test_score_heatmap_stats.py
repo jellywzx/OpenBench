@@ -167,3 +167,54 @@ def test_score_heatmap_registered_for_cli_and_adapter(tmp_path, mode):
     assert "HeatMap" in figures
     assert figures["Score_HeatMap"]["saving_format"] == "png"
     assert figures["Score_HeatMap"]["dpi"] == 150
+
+
+@pytest.mark.parametrize("orientation", ["vertical", "horizontal"])
+def test_score_heatmap_uses_heatmap_style_and_restores_rc(tmp_path, monkeypatch, orientation):
+    import csv
+
+    import matplotlib
+
+    from openbench.config.adapter import build_fig_nml
+    from openbench.visualization import Fig_score_heatmap as module
+
+    path = tmp_path / "scores.csv"
+    with path.open("w", newline="") as handle:
+        writer = csv.DictWriter(
+            handle, fieldnames=["item", "reference", "kind", "mode", "score_name", "simulation", "value", "used_count"]
+        )
+        writer.writeheader()
+        writer.writerow(
+            dict(
+                item="Runoff",
+                reference="Obs",
+                kind="grid",
+                mode="common",
+                score_name="Bias",
+                simulation="A",
+                value="0.1",
+                used_count="3",
+            )
+        )
+    observed = {}
+
+    def capture(fig, output, **kwargs):
+        ax = fig.axes[0]
+        observed.update(
+            cmap=ax.images[0].cmap.name,
+            limits=ax.images[0].get_clim(),
+            fontsize=ax.texts[0].get_fontsize(),
+            text=ax.texts[0].get_text(),
+            orientation=fig.axes[1]._colorbar.orientation,
+        )
+
+    monkeypatch.setattr(module, "save_figure", capture)
+    before = matplotlib.rcParams["font.size"]
+    module.make_score_heatmap(path, {"colorbar_position": orientation})
+    defaults = build_fig_nml()["Comparison"]["HeatMap"]
+    assert observed["cmap"] == defaults["cmap"]
+    assert observed["limits"] == (0, 1)
+    assert observed["fontsize"] == defaults["fontsize"]
+    assert observed["text"] == "0.10\nn=3"
+    assert observed["orientation"] == orientation
+    assert matplotlib.rcParams["font.size"] == before

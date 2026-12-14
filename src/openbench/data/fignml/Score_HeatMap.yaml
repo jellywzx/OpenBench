@@ -1,3 +1,4 @@
 general:
+  ylabel: Scores
   saving_format: png
   dpi: 150

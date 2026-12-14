@@ -1046,6 +1046,8 @@ def build_fig_nml() -> dict[str, Any]:
             with config_path.open("r", encoding="utf-8") as f:
                 data = yaml.safe_load(f)
             comparison[config_name] = data.get("general", data)
+    if "HeatMap" in comparison and "Score_HeatMap" in comparison:
+        comparison["Score_HeatMap"] = {**comparison["HeatMap"], **comparison["Score_HeatMap"]}
     fig_nml["Comparison"] = comparison
 
     statistic = {}
