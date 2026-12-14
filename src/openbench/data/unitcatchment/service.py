@@ -154,7 +154,9 @@ def match_experimental_area(
         simulation_area_definition="monthly native CoLM flood area on model topo_area support",
         reference_area_definition="experimental uniform-within-cell area on mapped overlap support",
         reference_denominator=ref.attrs.get("reference_denominator", "assumed full geographic input grid cell area"),
-        allocation_assumption=ref.attrs.get("allocation_assumption", "uniform reference fraction within each geographic cell"),
+        allocation_assumption=ref.attrs.get(
+            "allocation_assumption", "uniform reference fraction within each geographic cell"
+        ),
         coverage_policy=ref.attrs.get("coverage_policy", ""),
         pairing_policy="finite simulation and reference areas; numerical area eligibility remains a separate flag",
         support_note="Experimental area comparison only; physical support and variable definitions are unresolved.",

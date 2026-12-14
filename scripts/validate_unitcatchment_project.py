@@ -83,7 +83,12 @@ def validate(config: Path, baseline_simulation: Path, baseline_reference: Path, 
             if matched[result_name].attrs.get("units") != "m2" or baseline[source_name].attrs.get("units") != "m2":
                 raise ValueError("Area units differ")
             np.testing.assert_array_equal(matched[result_name].values, baseline[source_name].values)
-        for name in ("history_valid_count", "history_expected_count", "history_valid_seconds", "history_expected_seconds"):
+        for name in (
+            "history_valid_count",
+            "history_expected_count",
+            "history_valid_seconds",
+            "history_expected_seconds",
+        ):
             np.testing.assert_array_equal(matched[name].values, sim[name].values)
         for name in ("valid_coverage", "area_support_eligible", "touches_strict_column_excess"):
             np.testing.assert_array_equal(matched[name].values, ref[name].values)

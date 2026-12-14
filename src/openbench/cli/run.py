@@ -77,7 +77,9 @@ def run(config, dry_run, cores, variables, remote, dump_config, comparison_only,
         from openbench.runner.unitcatchment import preflight_unitcatchment
 
         if dump_config:
-            raise click.ClickException("Unitcatchment writes its own canonical manifest; --dump-config is not supported")
+            raise click.ClickException(
+                "Unitcatchment writes its own canonical manifest; --dump-config is not supported"
+            )
         try:
             if dry_run:
                 result = preflight_unitcatchment(cfg, force=force, comparison_only=comparison_only, resume=resume)

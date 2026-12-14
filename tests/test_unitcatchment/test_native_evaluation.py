@@ -304,9 +304,7 @@ def test_real_format_and_legacy_unit_override(tmp_path):
         read_colm_network(path, overlap_area_unit="m2")
     with pytest.raises(ValueError, match="only supported"):
         read_colm_network(path, overlap_area_unit="km2", overlap_unit_override_reason="test")
-    network = read_colm_network(
-        path, overlap_area_unit="m2", overlap_unit_override_reason="CaMa source supports m2"
-    )
+    network = read_colm_network(path, overlap_area_unit="m2", overlap_unit_override_reason="CaMa source supports m2")
     np.testing.assert_allclose(network.mapped_area_m2, [50, 40, 10])
     support = support_diagnostics(network)
     assert support.attrs["declared_overlap_area_unit"] == "1"
@@ -606,9 +604,7 @@ def test_native_history_reuses_shared_resampler_across_files_and_months(tmp_path
     assert calls == [(29, "MS", "mean"), (31, "MS", "mean")]
     np.testing.assert_allclose(result.inundation_area, [[15.0, 0.0, 1.0], [16.0, 0.0, np.nan]], equal_nan=True)
     np.testing.assert_array_equal(result.history_valid_count, [[29, 29, 29], [31, 31, 30]])
-    np.testing.assert_array_equal(
-        result.history_valid_seconds, np.array([[29, 29, 29], [31, 31, 30]]) * 86400
-    )
+    np.testing.assert_array_equal(result.history_valid_seconds, np.array([[29, 29, 29], [31, 31, 30]]) * 86400)
     assert "time_utils.resample_time" in result.attrs["history_resampling_method"]
 
 
@@ -878,16 +874,25 @@ def test_experimental_match_cli_and_roundtrip(tmp_path, experimental_match_input
     kwargs, products = experimental_match_inputs
     output = tmp_path / "match_output"
     args = [
-        "--network", str(kwargs["network_file"]),
-        "--reference", str(kwargs["reference_file"]),
-        "--reference-var", kwargs["fraction_var"],
-        "--overlap-area-unit", "m2",
-        "--history-glob", str(kwargs["history_files"][0]),
-        "--history-frequency", "month",
-        "--start", kwargs["start"],
-        "--end", kwargs["end"],
+        "--network",
+        str(kwargs["network_file"]),
+        "--reference",
+        str(kwargs["reference_file"]),
+        "--reference-var",
+        kwargs["fraction_var"],
+        "--overlap-area-unit",
+        "m2",
+        "--history-glob",
+        str(kwargs["history_files"][0]),
+        "--history-frequency",
+        "month",
+        "--start",
+        kwargs["start"],
+        "--end",
+        kwargs["end"],
         "--experimental-area-match",
-        "--output-dir", str(output),
+        "--output-dir",
+        str(output),
     ]
     with pytest.raises(SystemExit) as exc:
         main([*args, "--confirm-support"])
@@ -1073,7 +1078,9 @@ def test_integrated_uc_refuses_legacy_run_modes(integrated_uc_config, flag):
     assert not Path(raw["project"]["output_dir"]).exists()
 
 
-@pytest.mark.parametrize("problem", ["mixed_variable", "mixed_simulation", "dask", "grid_resolution", "missing_history"])
+@pytest.mark.parametrize(
+    "problem", ["mixed_variable", "mixed_simulation", "dask", "grid_resolution", "missing_history"]
+)
 def test_integrated_uc_plan_fails_closed(integrated_uc_config, problem):
     from pathlib import Path
 

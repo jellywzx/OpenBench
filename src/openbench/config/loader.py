@@ -756,9 +756,7 @@ def _unitcatchment_month(value: Any, path: str, years: list[int]) -> str:
     return text
 
 
-def _unitcatchment_reference_binding(
-    raw: Any, path: str, config_dir: Path
-) -> dict[str, Any]:
+def _unitcatchment_reference_binding(raw: Any, path: str, config_dir: Path) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise ConfigError(f"{path} must be a mapping")
     _reject_unknown_keys(
@@ -776,9 +774,7 @@ def _unitcatchment_reference_binding(
         "denominator": _unitcatchment_choice(
             raw.get("denominator"), f"{path}.denominator", {"full_geographic_grid_cell"}
         ),
-        "allocation": _unitcatchment_choice(
-            raw.get("allocation"), f"{path}.allocation", {"uniform_within_cell"}
-        ),
+        "allocation": _unitcatchment_choice(raw.get("allocation"), f"{path}.allocation", {"uniform_within_cell"}),
     }
     if len({"time", result["lat_name"], result["lon_name"]}) != 3:
         raise ConfigError(f"{path}: reference latitude, longitude and time names must be distinct")
@@ -843,8 +839,17 @@ def _validate_unitcatchment_preview(cfg: OpenBenchConfig, *, config_dir: Path) -
             _reject_unknown_keys(
                 block,
                 {
-                    "network_file", "history_glob", "history_frequency", "overlap_area_unit",
-                    "overlap_unit_override_reason", "grid_area_basis", "area_rtol", "mode", "start", "end", "references",
+                    "network_file",
+                    "history_glob",
+                    "history_frequency",
+                    "overlap_area_unit",
+                    "overlap_unit_override_reason",
+                    "grid_area_basis",
+                    "area_rtol",
+                    "mode",
+                    "start",
+                    "end",
+                    "references",
                 },
                 block_path,
             )
@@ -860,7 +865,10 @@ def _validate_unitcatchment_preview(cfg: OpenBenchConfig, *, config_dir: Path) -
                 block.get("history_frequency"), f"{block_path}.history_frequency", {"day", "month"}
             )
             native_tim_res = frequency.title()
-            if "tim_res" in override and _validated_optional_tim_res(override["tim_res"], f"{path}.tim_res") != native_tim_res:
+            if (
+                "tim_res" in override
+                and _validated_optional_tim_res(override["tim_res"], f"{path}.tim_res") != native_tim_res
+            ):
                 raise ConfigError(f"{path}.tim_res conflicts with history_frequency")
             start = _unitcatchment_month(
                 block.get("start", f"{project.years[0]:04d}-01"), f"{block_path}.start", project.years
@@ -885,12 +893,16 @@ def _validate_unitcatchment_preview(cfg: OpenBenchConfig, *, config_dir: Path) -
                     raise ConfigError(f"{block_path}.references keys must be source names")
                 _validate_path_safe_source_name(source, f"{block_path}.references.{source}")
             normalized_keys = [normalize_name(source) for source in bindings]
-            if len(set(normalized_keys)) != len(normalized_keys) or set(normalized_keys) != set(map(normalize_name, selected)):
+            if len(set(normalized_keys)) != len(normalized_keys) or set(normalized_keys) != set(
+                map(normalize_name, selected)
+            ):
                 raise ConfigError(f"{block_path}.references must match the selected reference sources exactly")
             canonical_bindings = {}
             for source in selected:
                 key = get_mapping_key_case_insensitive(bindings, source)
-                binding = _unitcatchment_reference_binding(bindings[key], f"{block_path}.references.{source}", config_dir)
+                binding = _unitcatchment_reference_binding(
+                    bindings[key], f"{block_path}.references.{source}", config_dir
+                )
                 source_key = get_mapping_key_case_insensitive(cfg.reference.overrides, source)
                 source_override = cfg.reference.overrides.get(source_key, {})
                 var_overrides = source_override.get("variables") or {}
@@ -911,7 +923,9 @@ def _validate_unitcatchment_preview(cfg: OpenBenchConfig, *, config_dir: Path) -
                 varunit="m2",
                 tim_res=native_tim_res,
                 unitcatchment={
-                    "network_file": _unitcatchment_path(block.get("network_file"), f"{block_path}.network_file", config_dir),
+                    "network_file": _unitcatchment_path(
+                        block.get("network_file"), f"{block_path}.network_file", config_dir
+                    ),
                     "history_glob": _unitcatchment_path(
                         block.get("history_glob"), f"{block_path}.history_glob", config_dir, allow_glob=True
                     ),
@@ -919,13 +933,12 @@ def _validate_unitcatchment_preview(cfg: OpenBenchConfig, *, config_dir: Path) -
                     "overlap_area_unit": area_unit,
                     "overlap_unit_override_reason": reason,
                     "grid_area_basis": _unitcatchment_choice(
-                        block.get("grid_area_basis", "colm_sphere"), f"{block_path}.grid_area_basis",
+                        block.get("grid_area_basis", "colm_sphere"),
+                        f"{block_path}.grid_area_basis",
                         {"colm_sphere", "cama_rgetarea"},
                     ),
                     "area_rtol": tolerance,
-                    "mode": _unitcatchment_choice(
-                        block.get("mode"), f"{block_path}.mode", {"experimental_area_match"}
-                    ),
+                    "mode": _unitcatchment_choice(block.get("mode"), f"{block_path}.mode", {"experimental_area_match"}),
                     "start": start,
                     "end": end,
                     "references": canonical_bindings,
@@ -980,9 +993,7 @@ def load_config(path: str | Path, *, allow_unitcatchment_preview: bool = False) 
     if not isinstance(raw, dict):
         raise ConfigError(f"Config file must be a YAML mapping, got {type(raw).__name__}")
 
-    return _build_config(
-        raw, allow_unitcatchment_preview=allow_unitcatchment_preview, config_dir=resolved_path.parent
-    )
+    return _build_config(raw, allow_unitcatchment_preview=allow_unitcatchment_preview, config_dir=resolved_path.parent)
 
 
 def collect_include_files(path: str | Path) -> list[Path]:

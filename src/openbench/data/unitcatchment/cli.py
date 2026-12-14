@@ -80,7 +80,9 @@ def _run_history_time_audit(args: argparse.Namespace, output: Path) -> dict:
         raise ValueError("History time audit cannot confirm physical support")
     if not all((args.history_glob, args.history_frequency, args.start, args.end)):
         raise ValueError("History time audit requires history glob/frequency and start/end months")
-    if any((args.network, args.overlap_area_unit, args.reference, args.reference_var, args.overlap_unit_override_reason)):
+    if any(
+        (args.network, args.overlap_area_unit, args.reference, args.reference_var, args.overlap_unit_override_reason)
+    ):
         raise ValueError("History time audit needs only history files and time settings, not network/reference options")
     paths = sorted(glob.glob(args.history_glob))
     windows = audit_history_windows(paths, start=args.start, end=args.end, frequency=args.history_frequency)
@@ -131,7 +133,9 @@ def run(args: argparse.Namespace) -> dict:
     if args.history_time_audit:
         return _run_history_time_audit(args, output)
     if not all((args.network, args.overlap_area_unit, args.reference, args.reference_var)):
-        raise ValueError("Spatial audit/preprocessing/evaluation requires network, area unit, reference and reference variable")
+        raise ValueError(
+            "Spatial audit/preprocessing/evaluation requires network, area unit, reference and reference variable"
+        )
     if getattr(args, "experimental_area_match", False):
         if args.confirm_support:
             raise ValueError("Experimental area match cannot confirm physical support")
@@ -228,9 +232,7 @@ def run(args: argparse.Namespace) -> dict:
             end=args.end,
             estimated_unit_month_count=int(finite.sum()),
             units_with_estimates=int(finite.any("time").sum()),
-            estimated_unit_months_outside_strict_support=int(
-                (finite & (ref["area_support_eligible"] == 0)).sum()
-            ),
+            estimated_unit_months_outside_strict_support=int((finite & (ref["area_support_eligible"] == 0)).sum()),
             physical_support_user_confirmed=False,
             scoring_performed=False,
         )
@@ -238,9 +240,7 @@ def run(args: argparse.Namespace) -> dict:
         if not eligible.any():
             raise ValueError("No units with compatible area denominators; inspect network_support.nc")
         paths = sorted(glob.glob(args.history_glob))
-        sim = read_colm_history(
-            paths, network, start=args.start, end=args.end, frequency=args.history_frequency
-        )
+        sim = read_colm_history(paths, network, start=args.start, end=args.end, frequency=args.history_frequency)
         ref = aggregate_reference(
             args.reference,
             network,

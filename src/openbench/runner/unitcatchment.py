@@ -189,16 +189,18 @@ def plan_unitcatchment_tasks(
                 "grid_area_basis": block["grid_area_basis"],
                 "area_rtol": block["area_rtol"],
             }
-            tasks.append({
-                "kind": TASK_KIND,
-                "variable": item,
-                "simulation": label,
-                "reference": ref,
-                "relative_output": str(Path("data") / "unitcatchment" / item / label / ref),
-                "parameters": kwargs,
-                "reference_binding": dict(binding),
-                "history_glob": block["history_glob"],
-            })
+            tasks.append(
+                {
+                    "kind": TASK_KIND,
+                    "variable": item,
+                    "simulation": label,
+                    "reference": ref,
+                    "relative_output": str(Path("data") / "unitcatchment" / item / label / ref),
+                    "parameters": kwargs,
+                    "reference_binding": dict(binding),
+                    "history_glob": block["history_glob"],
+                }
+            )
     return cfg, root, tasks
 
 
@@ -214,15 +216,20 @@ def preflight_unitcatchment(
     This does not read the flood fields or reference fraction values. It
     does not certify physical comparability or completeness per unit.
     """
-    _, root, tasks = plan_unitcatchment_tasks(
-        cfg, force=force, comparison_only=comparison_only, resume=resume
-    )
+    _, root, tasks = plan_unitcatchment_tasks(cfg, force=force, comparison_only=comparison_only, resume=resume)
     results = []
     for task in tasks:
         params = task["parameters"]
         spatial_keys = (
-            "network_file", "reference_file", "fraction_var", "lat_name", "lon_name",
-            "overlap_area_unit", "overlap_unit_override_reason", "grid_area_basis", "area_rtol",
+            "network_file",
+            "reference_file",
+            "fraction_var",
+            "lat_name",
+            "lon_name",
+            "overlap_area_unit",
+            "overlap_unit_override_reason",
+            "grid_area_basis",
+            "area_rtol",
         )
         spatial = prepare_spatial_inputs(**{key: params[key] for key in spatial_keys})
         network = spatial.network
@@ -250,14 +257,16 @@ def preflight_unitcatchment(
                 declared = ds["f_floodarea"].attrs.get("units")
                 if declared and _area_unit(declared) != "m2":
                     raise ValueError(f"{path}: native f_floodarea must use m2")
-        results.append({
-            "simulation": task["simulation"],
-            "reference": task["reference"],
-            "network_sha256": network.fingerprint,
-            "unitcatchment_count": len(network.ids),
-            "verified_history_windows": len(windows),
-            "verified_months": len(requested_months(params["start"], params["end"])),
-        })
+        results.append(
+            {
+                "simulation": task["simulation"],
+                "reference": task["reference"],
+                "network_sha256": network.fingerprint,
+                "unitcatchment_count": len(network.ids),
+                "verified_history_windows": len(windows),
+                "verified_months": len(requested_months(params["start"], params["end"])),
+            }
+        )
     return {
         "status": "validated_metadata_only",
         "mode": TASK_KIND,
@@ -343,9 +352,7 @@ def run_unitcatchment_project(
     reuse. The network SHA is full-content; other file digests are sampled
     with file size/mtime/ctime, using the existing OpenBench helper.
     """
-    cfg, root, tasks = plan_unitcatchment_tasks(
-        cfg, force=force, comparison_only=comparison_only, resume=resume
-    )
+    cfg, root, tasks = plan_unitcatchment_tasks(cfg, force=force, comparison_only=comparison_only, resume=resume)
     algorithm = {
         "version": openbench_version(),
         "source_fingerprint": algorithm_source_fingerprint(ALGORITHM_MODULES),
@@ -378,12 +385,15 @@ def run_unitcatchment_project(
             network_sha256 = products.spatial.network.fingerprint
             digest, payload = _signature(task, inputs, network_sha256, algorithm)
             record.update(task_signature=digest, signature_payload=payload)
-            products = replace(products, summary={
-                **products.summary,
-                "task_signature": digest,
-                "cache_reused": False,
-                "task_kind": TASK_KIND,
-            })
+            products = replace(
+                products,
+                summary={
+                    **products.summary,
+                    "task_signature": digest,
+                    "cache_reused": False,
+                    "task_kind": TASK_KIND,
+                },
+            )
             output = root / task["relative_output"]
             summary = write_experimental_area_match(products, output)
             _validate_products(output, network_sha256)
