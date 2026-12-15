@@ -482,7 +482,12 @@ class StationProcessingCoreMixin:
                 continue
             for index in range(stn_data.sizes[station_dim]):
                 station_value = values.isel({station_dim: index}).values
-                if station_id_key(_station_value_to_string(station_value)) == wanted:
+                if explicit_id == "resops_grand_id":
+                    from openbench.data.reservoir import grand_id
+
+                    if grand_id(station_value.item()) == grand_id(station_id):
+                        return index
+                elif station_id_key(_station_value_to_string(station_value)) == wanted:
                     return index
 
         if not explicit_id and station_dim in stn_data.coords:

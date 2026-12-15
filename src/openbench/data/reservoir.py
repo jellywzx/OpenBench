@@ -20,6 +20,8 @@ import xarray as xr
 from openbench.data.file_lookup import select_data_files
 from openbench.util.netcdf import write_file_atomic
 
+MERGED_REFERENCES = {"Dam_Inflow": "OpenBench_ResOpsUS_Inflow_Daily", "Dam_Outflow": "OpenBench_ResOpsUS_Outflow_Daily"}
+
 ITEMS = {"Dam_Inflow", "Dam_Outflow", "Dam_Water_Storage"}
 
 
@@ -167,8 +169,27 @@ def resolve_reservoir_namelists(cfg, ref_nml, sim_nml):
             continue
         references = ref_nml["general"].get(f"{item}_ref_source", [])
         references = [references] if isinstance(references, str) else references
+        if references not in (["ResOpsUS"], [MERGED_REFERENCES.get(item)]):
+            raise ValueError(
+                f"{item}: native reservoir evaluation requires ResOpsUS or the matching consolidated ResOpsUS reference"
+            )
         if references != ["ResOpsUS"]:
-            raise ValueError(f"{item}: native reservoir evaluation currently requires the ResOpsUS station reference")
+            from openbench.data.registry.manager import get_registry
+            from openbench.data.station_matcher import resolve_station_dataset
+
+            reference = references[0]
+            descriptor = get_registry().get_reference(reference)
+            path = resolve_station_dataset(ref_nml[item][f"{reference}_dir"], descriptor.station_matching.dataset_file)
+            if path is None:
+                raise FileNotFoundError(f"Consolidated ResOpsUS file not found for {reference}")
+            reservoir_reference_rows(path, item)  # Header/identity validation, no science values.
+            ref_nml[item].update(
+                {
+                    f"{reference}_reservoir_reference_file": str(path),
+                    f"{reference}_station_dim": "station",
+                    f"{reference}_station_id_var": "resops_grand_id",
+                }
+            )
         absent = [label for label, layout in layouts.items() if layout is None]
         if absent:
             raise ValueError(
@@ -297,6 +318,7 @@ def match_reservoir_stations(info, rows):
         unmatched_observations=rows.loc[~rows.ID.isin(manifest["common_ids"]), "ID"].tolist(),
         all_missing_ids=sorted(set(candidates.ID) - set(valid), key=int),
         matching="exact GRanD ID; no spatial fallback",
+        reference_file=getattr(info, f"{info.ref_source}_reservoir_reference_file", None),
     )
     target = Path(info.casedir) / "reservoir_matching" / f"{info.item}_{info.ref_source}_{info.sim_source}.json"
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -314,3 +336,57 @@ def process_reservoir_source(processor):
         series = data.sel(station=str(station.ID), drop=True).to_dataset()
         processed = processor.process_single_station_data(series, int(station.use_syear), int(station.use_eyear), "sim")
         processor.save_station_data(processed, station, "sim")
+
+
+def reservoir_reference_rows(path, item):
+    """Read identities and coordinates without loading the science arrays."""
+    with xr.open_dataset(path) as ds:
+        for key in (item, "resops_grand_id", "station_id", "lat", "lon", "time"):
+            if key not in ds:
+                raise ValueError(f"{path}: missing {key}")
+        if set(ds[item].dims) != {"station", "time"}:
+            raise ValueError(f"{path}: expected {item}(station, time)")
+        reservoir_unit(ds[item].attrs.get("units", ""), item)
+        for key in ("resops_grand_id", "station_id", "lat", "lon"):
+            if ds[key].dims != ("station",):
+                raise ValueError(f"{path}: expected {key}(station)")
+        ids = [grand_id(value) for value in ds.resops_grand_id.values]
+        if len(set(ids)) != len(ids):
+            raise ValueError(f"{path}: duplicate GRanD IDs")
+        if ids != [grand_id(value) for value in ds.station_id.values]:
+            raise ValueError(f"{path}: inconsistent resops_grand_id and station_id")
+        if (
+            not ds.sizes.get("time")
+            or not ds.indexes["time"].is_monotonic_increasing
+            or ds.indexes["time"].has_duplicates
+        ):
+            raise ValueError(f"{path}: time must be nonempty, increasing and unique")
+        return pd.DataFrame(
+            {
+                "ID": ids,
+                "ref_lon": ds.lon.values,
+                "ref_lat": ds.lat.values,
+                "ref_syear": int(ds.time.dt.year.min()),
+                "ref_eyear": int(ds.time.dt.year.max()),
+                "ref_dir": str(path),
+            }
+        )
+
+
+def filter_merged_reservoir_reference(info):
+    """Match native reservoir vectors by identity rather than CaMA coordinates."""
+    path = getattr(info, f"{info.ref_source}_reservoir_reference_file")
+    rows = reservoir_reference_rows(path, info.item)
+    rows["use_syear"] = rows.ref_syear.clip(lower=max(int(info.sim_syear), int(info.syear), int(info.ref_syear)))
+    rows["use_eyear"] = rows.ref_eyear.clip(upper=min(int(info.sim_eyear), int(info.eyear), int(info.ref_eyear)))
+    rows = rows[
+        ((rows.use_eyear - rows.use_syear) >= info.min_year)
+        & rows.ref_lon.between(info.min_lon, info.max_lon)
+        & rows.ref_lat.between(info.min_lat, info.max_lat)
+    ].copy()
+    info.stn_list = match_reservoir_stations(info, rows)
+    info.use_syear = int(info.stn_list.use_syear.min())
+    info.use_eyear = int(info.stn_list.use_eyear.max())
+
+
+filter_merged_reservoir_reference.is_station_matcher = True
