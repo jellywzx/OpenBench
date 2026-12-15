@@ -186,3 +186,25 @@ def test_seasonal_scores_require_all_twelve_months():
 
     assert np.isnan(float(scorer.nPhaseScore(sim, obs)))
     assert np.isnan(float(scorer.nSeasonalityScore(sim, obs)))
+
+
+def test_strict_overall_requires_every_finite_component(monkeypatch):
+    from openbench.core.scores import scores
+
+    scorer = scores()
+    fields = [
+        xr.DataArray(values, dims="cell")
+        for values in (
+            [0.2, 0.2, 0.2, 0.2, 0.0],
+            [0.4, 0.4, 0.4, 0.4, 0.0],
+            [0.6, np.nan, 0.6, 0.6, 0.0],
+            [0.8, 0.8, 0.8, np.inf, 0.0],
+            [1.0, 1.0, np.nan, 1.0, 0.0],
+        )
+    ]
+    for name, field in zip(("nBiasScore", "nRMSEScore", "nPhaseScore", "nIavScore", "nSpatialScore"), fields):
+        monkeypatch.setattr(scorer, name, lambda s, o, field=field: field)
+    available = scorer.Overall_Score(None, None)
+    np.testing.assert_allclose(available, [3.4 / 6, 2.8 / 5, 2.4 / 5, 2.6 / 5, 0])
+    scorer.overall_score_mode = "strict"
+    np.testing.assert_allclose(scorer.Overall_Score(None, None), [3.4 / 6, np.nan, np.nan, np.nan, 0])

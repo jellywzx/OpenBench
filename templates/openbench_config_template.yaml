@@ -25,6 +25,7 @@ project:
   strict_reference: false
 
 evaluation:
+  overall_score_mode: available          # available: renormalize finite scores; strict: all five required
   variables:                              # 【必改】必须与 reference 和 simulation.variables 对应
     - Inundation_Fraction
     - Inundation_Area

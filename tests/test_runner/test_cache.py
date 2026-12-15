@@ -473,3 +473,29 @@ def test_algorithm_fingerprint_changes_with_compute_and_lookup(monkeypatch, chan
         assert hashing.algorithm_source_fingerprint() != before
     finally:
         hashing.algorithm_source_fingerprint.cache_clear()
+
+
+def test_overall_score_mode_changes_evaluation_hash_not_preprocessing_signature(tmp_path):
+    from openbench.config.schema import EvaluationConfig, OpenBenchConfig, ProjectConfig, ReferenceConfig
+    from openbench.runner.hashing import task_hash_payload
+    from openbench.runner.orchestration import _resume_preprocess_signature
+
+    cfg = OpenBenchConfig(
+        project=ProjectConfig(name="test", output_dir=str(tmp_path), years=[2000, 2001]),
+        evaluation=EvaluationConfig(variables=["Runoff"]),
+        reference=ReferenceConfig(sources={}),
+        simulation={},
+    )
+    bindings = SimpleNamespace(runner_cfg=SimpleNamespace(general={}))
+
+    def payload():
+        return task_hash_payload(
+            cfg=cfg, bindings=bindings, var_name="Runoff", sim_source="Sim", ref_source="Ref",
+            metric_vars=[], score_vars=["Overall_Score"], comparison_vars=[], statistic_vars=[],
+        )
+
+    available = payload()
+    cfg.evaluation.overall_score_mode = "strict"
+    strict = payload()
+    assert EvaluationCache.hash_config(available) != EvaluationCache.hash_config(strict)
+    assert _resume_preprocess_signature(available) == _resume_preprocess_signature(strict)

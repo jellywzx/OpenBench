@@ -983,14 +983,20 @@ def _build_project(raw: dict[str, Any]) -> ProjectConfig:
 
 def _build_evaluation(raw: dict[str, Any]) -> EvaluationConfig:
     """Build and validate EvaluationConfig."""
-    _reject_unknown_keys(raw, {"variables"}, "evaluation")
+    _reject_unknown_keys(raw, {"variables", "overall_score_mode"}, "evaluation")
     if "variables" not in raw:
         raise ConfigError("Missing required field: evaluation.variables")
     variables = raw["variables"]
     if not isinstance(variables, list) or len(variables) == 0:
         raise ConfigError("evaluation.variables must be a non-empty list")
     _evaluation_variable_lookup(variables)
-    return EvaluationConfig(variables=list(dict.fromkeys(canonical_variable_name(var) for var in variables)))
+    mode = raw.get("overall_score_mode", "available")
+    if mode not in ("available", "strict"):
+        raise ConfigError("evaluation.overall_score_mode must be available or strict")
+    return EvaluationConfig(
+        variables=list(dict.fromkeys(canonical_variable_name(var) for var in variables)),
+        overall_score_mode=mode,
+    )
 
 
 _UNSAFE_SOURCE_CHARS = set('<>:"/\\|?*')

@@ -64,3 +64,44 @@ def test_grid_integration_preserves_score_and_only_requested_diagnostics(tmp_pat
     with xr.open_dataset(next((tmp_path / "scores").glob("*Overall_Score.nc"))) as ds:
         np.testing.assert_array_equal(ds.Overall_Score, before)
     assert list((tmp_path / "diagnostics").rglob("summary.json"))
+
+
+def test_strict_grid_keeps_zero_reference_error_metrics_and_reports_complete_mask(tmp_path):
+    evaluator = Evaluation_grid.__new__(Evaluation_grid)
+    evaluator.casedir = str(tmp_path)
+    evaluator.item, evaluator.ref_source, evaluator.sim_source = "Flood", "Ref", "Sim"
+    evaluator.output_manager = None
+    evaluator.overall_score_mode = "strict"
+    time = np.arange("2000-01", "2002-01", dtype="datetime64[M]")
+    ref = xr.DataArray(
+        np.stack([np.zeros(24), np.arange(24)], axis=1)[:, None, :],
+        dims=("time", "lat", "lon"),
+        coords={"time": time, "lat": [0], "lon": [0, 1]},
+    )
+    sim = ref + 1
+    evaluator.process_score("Overall_Score", sim, ref)
+    with xr.open_dataset(next((tmp_path / "scores").glob("*Overall_Score.nc"))) as ds:
+        assert ds.Overall_Score.attrs["overall_score_mode"] == "strict"
+        assert np.isnan(ds.Overall_Score.values[0, 0])
+        assert np.isfinite(ds.Overall_Score.values[0, 1])
+    for metric in ("bias", "RMSE", "mean_absolute_error"):
+        assert float(getattr(evaluator, metric)(sim, ref).isel(lat=0, lon=0)) == 1.0
+    summary = json.loads(next((tmp_path / "diagnostics").rglob("summary.json")).read_text())
+    assert summary["overall_score_mode"] == "strict"
+    assert summary["finite_overall_incomplete"] == 0
+    assert summary["finite_overall"] == summary["valid_component_counts"]["5"]["count"] == 1
+
+
+def test_preflight_accepts_only_documented_strict_all_missing_grid_score(tmp_path):
+    from openbench.runner.preflight import output_file_is_readable
+
+    path = tmp_path / "Overall_Score.nc"
+    field = xr.DataArray([np.nan, np.nan], dims="cell", name="Overall_Score")
+    field.to_netcdf(path)
+    assert not output_file_is_readable(path, "Overall_Score")
+    field.attrs["overall_score_mode"] = "strict"
+    field.to_netcdf(path, mode="w")
+    assert output_file_is_readable(path, "Overall_Score")
+    field[:] = np.inf
+    field.to_netcdf(path, mode="w")
+    assert not output_file_is_readable(path, "Overall_Score")

@@ -719,3 +719,13 @@ def test_score_heatmap_mode_survives_gui_config_roundtrip(tmp_path):
     gui = manager.unified_to_gui_config(output)
     assert gui["general"]["score_heatmap_mode"] == "common"
     assert gui["comparisons"]["Score_HeatMap"]
+
+
+def test_overall_score_mode_survives_gui_config_roundtrip(tmp_path):
+    manager = ConfigManager()
+    config = _runnable_config(tmp_path)
+    config["general"]["overall_score_mode"] = "strict"
+    output = yaml.safe_load(manager.generate_config_yaml(config))
+    assert output["evaluation"]["overall_score_mode"] == "strict"
+    gui = manager.unified_to_gui_config(output)
+    assert gui["general"]["overall_score_mode"] == "strict"

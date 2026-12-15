@@ -582,6 +582,8 @@ def task_hash_payload(
         "ref_source": ref_source,
         "metrics": metric_vars,
         "scores": score_vars,
+        # Evaluation only: do not invalidate preprocessed inputs on a mode change.
+        "overall_score_mode": cfg.evaluation.overall_score_mode,
         "openbench": {
             "version": openbench_version_fn(),
             "algorithm_version": OPENBENCH_ALGORITHM_VERSION,

@@ -390,6 +390,7 @@ class ConfigManager:
             "evaluation": True,
             "comparison": bool((config.get("comparison") or {}).get("enabled", False)),
             "score_heatmap_mode": (config.get("comparison") or {}).get("score_heatmap_mode", "independent"),
+            "overall_score_mode": evaluation.get("overall_score_mode", "available"),
             "statistics": bool((config.get("statistics") or {}).get("enabled", False)),
             "debug_mode": project.get("debug_mode", False),
             "only_drawing": project.get("only_drawing", False),
@@ -623,6 +624,7 @@ class ConfigManager:
             "figure_nml": figure_nml_path,
             "num_cores": general.get("num_cores", DEFAULT_NUM_CORES),
             "evaluation": general.get("evaluation", True),
+            "overall_score_mode": general.get("overall_score_mode", "available"),
             "comparison": general.get("comparison", False),
             "statistics": general.get("statistics", False),
             "debug_mode": general.get("debug_mode", False),
@@ -1195,7 +1197,14 @@ class ConfigManager:
 
         output: Dict[str, Any] = {
             "project": project,
-            "evaluation": {"variables": variables},
+            "evaluation": {
+                "variables": variables,
+                **(
+                    {"overall_score_mode": general["overall_score_mode"]}
+                    if general.get("overall_score_mode", "available") != "available"
+                    else {}
+                ),
+            },
             "reference": reference,
             "simulation": simulation,
         }

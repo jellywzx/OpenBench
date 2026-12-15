@@ -309,6 +309,14 @@ def output_file_is_readable(path: Path, required_variable: str | None = None) ->
                 else:
                     return any(_has_finite_data(data) for data in ds.data_vars.values())
                 if not _has_finite_data(data):
+                    # An all-NaN strict score is a legitimate evaluation result.
+                    if (
+                        data.name == "Overall_Score"
+                        and data.attrs.get("overall_score_mode") == "strict"
+                        and data.size > 0
+                        and bool(data.isnull().all().item())
+                    ):
+                        return True
                     logger.warning(
                         "Evaluation output %s has no finite data for %s",
                         path,
@@ -351,6 +359,9 @@ def station_outputs_missing_required_columns(
         (output_dir / "scores" / filename, task_output_requirement(task, "scores")),
     )
 
+    bindings = task.get("bindings")
+    general = getattr(getattr(bindings, "runner_cfg", None), "general", {})
+    strict_overall = task.get("overall_score_mode", general.get("overall_score_mode", "available")) == "strict"
     missing: list[Path] = []
     for path, required_columns in checks:
         if not required_columns or not path.is_file():
@@ -366,9 +377,14 @@ def station_outputs_missing_required_columns(
             continue
         absent = [column for column in required_columns if column not in columns]
         finite = {column: False for column in required_columns if column in columns}
+        rows_seen = False
+        all_overall_missing = True
         if finite:
             try:
                 for chunk in pd.read_csv(path, usecols=list(finite), chunksize=100_000):
+                    rows_seen = rows_seen or not chunk.empty
+                    if "Overall_Score" in chunk:
+                        all_overall_missing = all_overall_missing and bool(chunk["Overall_Score"].isna().all())
                     for column in finite:
                         if not finite[column]:
                             values = pd.to_numeric(chunk[column], errors="coerce").to_numpy(dtype=float)
@@ -379,7 +395,12 @@ def station_outputs_missing_required_columns(
                 logger.warning("Station output is unreadable: %s (%s)", path, exc)
                 missing.append(path)
                 continue
-        no_finite = [column for column, present in finite.items() if not present]
+        no_finite = [
+            column
+            for column, present in finite.items()
+            if not present
+            and not (column == "Overall_Score" and strict_overall and rows_seen and all_overall_missing)
+        ]
         if absent or no_finite:
             logger.warning(
                 "Station output %s is missing/empty for requested columns: missing=%s no_finite=%s",
@@ -535,6 +556,9 @@ def post_phase_tasks_from_namelists(
                         "ref_source": ref_source,
                         "ref_data_type": ref_section.get(f"{ref_source}_data_type", "grid"),
                         "sim_data_type": sim_section.get(f"{sim_source}_data_type", "grid"),
+                        "overall_score_mode": (getattr(namelists, "main", {}) or {}).get("general", {}).get(
+                            "overall_score_mode", "available"
+                        ),
                         "output_requirements": {
                             "metrics": list(metric_vars),
                             "scores": list(score_vars),
