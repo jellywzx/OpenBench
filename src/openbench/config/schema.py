@@ -111,6 +111,7 @@ class EvaluationConfig:
     """Which variables to evaluate."""
 
     variables: list[str]  # Variable names to evaluate (must be non-empty)
+    overall_score_mode: str = "available"  # available components or all five (strict)
 
 
 @dataclass

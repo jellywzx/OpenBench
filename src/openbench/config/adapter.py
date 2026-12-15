@@ -924,6 +924,7 @@ def build_runner_config(cfg: OpenBenchConfig) -> RunnerConfig:
         "station_plots": cfg.project.station_plots,
         "weight": cfg.project.weight or "area",
         "score_heatmap_mode": cfg.comparison.score_heatmap_mode,
+        "overall_score_mode": cfg.evaluation.overall_score_mode,
         "compare_tim_res": target_ctx.tim_res or "Month",
         "compare_tzone": cfg.project.timezone or 0,
         "compare_grid_res": target_ctx.grid_res if target_ctx.grid_res is not None else 0.5,

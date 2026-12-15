@@ -217,3 +217,41 @@ def test_station_spatial_serial_and_parallel_results_match(tmp_path, monkeypatch
     parallel_frame = _run_and_read(parallel, parallel_dir, monkeypatch)
 
     pd.testing.assert_frame_equal(serial_frame, parallel_frame)
+
+
+def test_strict_station_overall_requires_all_five_and_preserves_error_metrics(tmp_path, monkeypatch):
+    evaluator = _station_evaluator(
+        tmp_path, ["Overall_Score"], {"A": (10.0, 12.0), "B": (20.0, 18.0), "C": (30.0, 33.0)}
+    )
+    evaluator.overall_score_mode = "strict"
+    evaluator.metrics = ["bias", "RMSE", "mean_absolute_error"]
+    path = tmp_path / "data" / "stn_Ref_Sim" / "Runoff_ref_A_2000_2001.nc"
+    with xr.open_dataset(path) as ds:
+        changed = ds.load()
+    changed["flow"][:] = 0.0
+    changed.to_netcdf(path, mode="w")
+    frame = _run_and_read(evaluator, tmp_path, monkeypatch)
+    assert frame.loc[frame.ID == "A", "Overall_Score"].isna().all()
+    assert np.isfinite(frame.loc[frame.ID != "A", "Overall_Score"]).all()
+    assert np.isfinite(frame[evaluator.metrics]).all().all()
+    diagnostic = pd.read_csv(next((tmp_path / "diagnostics").rglob("component_validity.csv")))
+    assert diagnostic["all_five_valid_mask"].tolist() == [0, 1, 1]
+
+
+def test_strict_station_overall_exports_nan_when_network_spatial_score_is_undefined(tmp_path, monkeypatch):
+    evaluator = _station_evaluator(tmp_path, ["Overall_Score"], {"A": (10.0, 12.0)})
+    evaluator.overall_score_mode = "strict"
+    evaluator.metrics = ["bias", "RMSE", "mean_absolute_error"]
+    frame = _run_and_read(evaluator, tmp_path, monkeypatch)
+    assert frame["Overall_Score"].isna().all()
+    assert np.isfinite(frame[evaluator.metrics]).all().all()
+    from openbench.runner.preflight import station_outputs_missing_required_columns
+
+    task = dict(
+        var_name="Runoff", ref_source="Ref", sim_source="Sim",
+        ref_data_type="stn", sim_data_type="grid", overall_score_mode="strict",
+        output_requirements={"metrics": evaluator.metrics, "scores": evaluator.scores},
+    )
+    assert station_outputs_missing_required_columns(tmp_path, task) == []
+    task["overall_score_mode"] = "available"
+    assert station_outputs_missing_required_columns(tmp_path, task)

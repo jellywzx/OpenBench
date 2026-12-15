@@ -251,6 +251,11 @@ def migrate_config(main_config_path: str | Path, output_path: str | Path) -> dic
         },
         "evaluation": {
             "variables": enabled_variables,
+            **(
+                {"overall_score_mode": general["overall_score_mode"]}
+                if "overall_score_mode" in general
+                else {}
+            ),
         },
         "reference": filtered_ref,
         "simulation": _build_simulation_section(sim_entries),

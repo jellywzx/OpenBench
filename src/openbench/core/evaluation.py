@@ -374,6 +374,8 @@ class Evaluation_grid(metrics, scores):
         else:
             pb = getattr(self, score)(s, o)
         pb_da = _grid_output_array(pb, o, score)
+        if score == "Overall_Score":
+            pb_da.attrs["overall_score_mode"] = getattr(self, "overall_score_mode", "available")
         # ponytail: compute before HDF5 write; lazy source reads inside to_netcdf can hang on Windows/netCDF4.
         pb_da = pb_da.load()
 
@@ -954,6 +956,7 @@ class Evaluation_stn(metrics, scores):
             score_names = getattr(self, "scores", []) or []
             uses_station_network = "nSpatialScore" in score_names or "Overall_Score" in score_names
             overall_without_temporal_support = False
+            strict_overall = getattr(self, "overall_score_mode", "available") == "strict"
             internal_columns = [
                 "_station_sim_mean",
                 "_station_ref_mean",
@@ -982,7 +985,10 @@ class Evaluation_stn(metrics, scores):
                     )
                     if "nSpatialScore" in score_names:
                         raise RuntimeError(reason)
-                    logging.warning("%s; omitting the spatial component from Overall_Score", reason)
+                    if strict_overall:
+                        logging.warning("%s; strict Overall_Score is undefined", reason)
+                    else:
+                        logging.warning("%s; omitting the spatial component from Overall_Score", reason)
                 elif "nSpatialScore" in score_names:
                     station_list["nSpatialScore"] = spatial_value
 
@@ -1001,11 +1007,16 @@ class Evaluation_stn(metrics, scores):
                     if np.isfinite(spatial_value):
                         numerator = numerator + spatial_value
                         denominator = denominator + 1.0
+                    valid = has_nonspatial & np.isfinite(numerator) & np.isfinite(denominator)
+                    if strict_overall:
+                        valid = valid & (denominator == 6.0)
+                    else:
+                        valid = valid & (denominator > 0)
                     station_list["Overall_Score"] = np.divide(
                         numerator,
-                        denominator,
+                        6.0 if strict_overall else denominator,
                         out=np.full(numerator.shape, np.nan, dtype=float),
-                        where=has_nonspatial & np.isfinite(numerator) & np.isfinite(denominator) & (denominator > 0),
+                        where=valid,
                     )
 
                     diagnostic_components = []
@@ -1043,7 +1054,7 @@ class Evaluation_stn(metrics, scores):
                 col
                 for col in requested_columns
                 if not np.isfinite(numeric_results[col].to_numpy(dtype=float)).any()
-                and not (col == "Overall_Score" and overall_without_temporal_support)
+                and not (col == "Overall_Score" and (strict_overall or overall_without_temporal_support))
             ]
             if empty_columns:
                 raise RuntimeError(

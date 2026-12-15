@@ -279,6 +279,15 @@ def plot_map_grid(self, colormap, normalize, levels, xitem, k, mticks, option):
         f"{self.casedir}/{k}/{self.item}_ref_{self.ref_source}_sim_{self.sim_source}_{xitem}.nc"
     ) as _ds:
         ds = _ds.load()
+    if (
+        k == "scores"
+        and xitem == "Overall_Score"
+        and ds[xitem].attrs.get("overall_score_mode") == "strict"
+        and ds[xitem].size > 0
+        and bool(ds[xitem].isnull().all().item())
+    ):
+        logger.warning("Skipping strict Overall_Score grid map: no complete five-component locations")
+        return
     ds = Convert_Type.convert_nc(ds)
 
     data = downsample_for_plot(ds[xitem], option)

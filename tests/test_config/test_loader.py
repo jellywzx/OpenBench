@@ -846,3 +846,25 @@ def test_station_plots_defaults_on_and_must_be_boolean():
     assert _build_config(_minimal_raw_config(station_plots=False)).project.station_plots is False
     with pytest.raises(ConfigError, match="project.station_plots must be a boolean"):
         _build_config(_minimal_raw_config(station_plots="no"))
+
+
+def test_overall_score_mode_defaults_and_reaches_runner():
+    from openbench.config.adapter import build_runner_config
+    from openbench.config.loader import _build_config
+
+    raw = _minimal_raw_config()
+    assert _build_config(raw).evaluation.overall_score_mode == "available"
+    raw["evaluation"]["overall_score_mode"] = "strict"
+    cfg = _build_config(raw)
+    assert cfg.evaluation.overall_score_mode == "strict"
+    assert build_runner_config(cfg).general["overall_score_mode"] == "strict"
+
+
+@pytest.mark.parametrize("mode", ["unexpected", None, True, 6, []])
+def test_invalid_overall_score_mode_raises_config_error(mode):
+    from openbench.config.loader import _build_config
+
+    raw = _minimal_raw_config()
+    raw["evaluation"]["overall_score_mode"] = mode
+    with pytest.raises(ConfigError, match="evaluation.overall_score_mode"):
+        _build_config(raw)
