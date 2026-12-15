@@ -11,6 +11,7 @@ import xarray as xr
 
 from openbench.core._comparison_helpers import _atomic_text_writer, _comparison_sim_groups, _station_evaluation_frame
 from openbench.core._score_heatmap_stats import summarize_scores
+from openbench.core._score_heatmap_spatial import common_grid_spatial_results
 from openbench.core._overall_diagnostics import NAMES
 from openbench.util.converttype import Convert_Type
 from openbench.util.filenames import join_filename_components
@@ -161,14 +162,22 @@ class ScoreHeatMapComparisonMixin:
                 varname = ref_nml[item][f"{ref}_varname"]
                 for kind, sources in groups.items():
                     rows = []
+                    spatial_results, complete_counts = {}, {}
+                    if kind == "grid" and mode == "common" and {"nSpatialScore", "Overall_Score"}.intersection(scores):
+                        spatial_results, complete_counts = common_grid_spatial_results(
+                            self, casedir, item, ref, sources, sim_nml, ref_nml, scores
+                        )
                     for score in scores:
-                        if kind == "stn":
-                            data, weights = _station_data(casedir, item, ref, sources, score)
+                        if score in spatial_results:
+                            results = spatial_results[score]
                         else:
-                            pairs = {sim: _grid_data(self, casedir, item, ref, sim, score, varname) for sim in sources}
-                            data = {sim: pair[0] for sim, pair in pairs.items()}
-                            weights = {sim: pair[1] for sim, pair in pairs.items()}
-                        results = summarize_scores(data, weights, mode)
+                            if kind == "stn":
+                                data, weights = _station_data(casedir, item, ref, sources, score)
+                            else:
+                                pairs = {sim: _grid_data(self, casedir, item, ref, sim, score, varname) for sim in sources}
+                                data = {sim: pair[0] for sim, pair in pairs.items()}
+                                weights = {sim: pair[1] for sim, pair in pairs.items()}
+                            results = summarize_scores(data, weights, mode)
                         for sim in sources:
                             row = results[sim]
                             rows.append(
@@ -185,7 +194,9 @@ class ScoreHeatMapComparisonMixin:
                                     mode=mode,
                                     weight="none" if kind == "stn" else getattr(self, "weight", "none"),
                                     complete_components_count=(
-                                        _verified_complete_count(casedir, item, ref, sim, data[sim])
+                                        complete_counts[sim]
+                                        if score == "Overall_Score" and sim in complete_counts
+                                        else _verified_complete_count(casedir, item, ref, sim, data[sim])
                                         if score == "Overall_Score" and kind == "grid"
                                         else _verified_station_complete_count(casedir, item, ref, sim)
                                         if score == "Overall_Score" and kind == "stn"
