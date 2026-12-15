@@ -44,11 +44,7 @@ def _common_spatial(pairs, weights):
     for sim, (s, o) in pairs.items():
         value = np.nan
         if used_count >= 2:
-            value = float(
-                ScoreMethods._spatial_score_from_means(
-                    s.where(used), o.where(used), dim=list(template.dims)
-                )
-            )
+            value = float(ScoreMethods._spatial_score_from_means(s.where(used), o.where(used), dim=list(template.dims)))
         # Report how many locations were supplied to the spatial statistic,
         # even if it is undefined (e.g. zero spatial variance).
         results[sim] = {
@@ -74,15 +70,14 @@ def _grid_inputs(handler, root, item, ref, sim, sim_nml, ref_nml, requested):
     method = getattr(handler, "weight", "none").lower()
     need_overall = "Overall_Score" in requested
     component_names = NAMES[:-1]
-    component_paths = {
-        name: root / "scores" / f"{item}_ref_{ref}_sim_{sim}_{name}.nc"
-        for name in component_names
-    }
+    component_paths = {name: root / "scores" / f"{item}_ref_{ref}_sim_{sim}_{name}.nc" for name in component_names}
     # Only reuse components requested in this run. Overall-only runs may not
     # have them; calculate the missing terms from the same input pair instead.
-    cached = {
-        name for name, path in component_paths.items() if name in requested and path.is_file()
-    } if need_overall else set()
+    cached = (
+        {name for name, path in component_paths.items() if name in requested and path.is_file()}
+        if need_overall
+        else set()
+    )
     scorer = ScoreMethods()
     with open_dataset(str(ref_path)) as ref_ds, open_dataset(str(sim_path)) as sim_ds:
         raw_ref = Convert_Type.convert_nc(select_data_array(ref_ds, ref_var, item))
@@ -124,9 +119,7 @@ def _grid_inputs(handler, root, item, ref, sim, sim_nml, ref_nml, requested):
                 if name not in cached:
                     fields[name] = getattr(scorer, name)(s, o).transpose("lat", "lon")
         if method == "mass":
-            fields["mass_weight"] = (
-                np.cos(np.deg2rad(raw_ref.lat)) * abs(raw_ref.mean("time"))
-            ).transpose("lat", "lon")
+            fields["mass_weight"] = (np.cos(np.deg2rad(raw_ref.lat)) * abs(raw_ref.mean("time"))).transpose("lat", "lon")
         fields = xr.Dataset(fields).load()
     pair = (fields["sim_mean"], fields["ref_mean"])
     if method == "none":

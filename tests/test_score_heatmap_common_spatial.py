@@ -28,7 +28,7 @@ def test_recompute_spatial_on_shared_paired_means():
     old = float(scores._spatial_score_from_means(*pairs["A"]))
     assert old < 0.1
     assert actual["A"]["score"] == pytest.approx(1.0)
-    assert actual["B"]["score"] == pytest.approx(0.0)
+    assert actual["B"]["score"] == pytest.approx(0.0, abs=1e-12)
     assert actual["A"]["valid_count"] == 4
     assert actual["B"]["valid_count"] == 3
     assert all(row["common_count"] == row["used_count"] == 3 for row in actual.values())
@@ -95,6 +95,7 @@ def test_grid_heatmap_recomputes_spatial_and_overall(tmp_path, monkeypatch):
         "general": {"Runoff_ref_source": "Obs"},
         "Runoff": {"Obs_data_type": "grid", "Obs_varname": "runoff"},
     }
+
     def compare(requested, mode):
         handler.score_heatmap_mode = mode
         ScoreHeatMapComparisonMixin.scenarios_Score_HeatMap_comparison(
