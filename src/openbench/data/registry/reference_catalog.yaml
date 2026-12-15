@@ -1392,7 +1392,7 @@ GIEMS_v2_LowRes:
   years:
   - 1992
   - 2015
-  grid_res: 0.5
+  grid_res: 0.25
   variables:
     Inundation_Area:
       varname: fldare
