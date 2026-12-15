@@ -1120,6 +1120,9 @@ def _restore_drawing_variables(main_nl: dict, ref_nml: dict, sim_nml: dict) -> N
                     for field in ("syear", "eyear"):
                         if f"{source}_{field}" in previous:
                             section[f"{source}_{field}"] = previous[f"{source}_{field}"]
+                if previous.get(f"{source}_reservoir_reference_file"):
+                    for field in ("reservoir_reference_file", "station_dim", "station_id_var"):
+                        section[f"{source}_{field}"] = previous[f"{source}_{field}"]
                 if previous.get(f"{source}_reservoir_files"):
                     for field in (
                         "data_type",

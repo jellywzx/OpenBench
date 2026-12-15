@@ -318,6 +318,9 @@ def input_file_signature(section: dict[str, Any], source: str) -> dict[str, Any]
 
     root_path = Path(os.path.expanduser(os.path.expandvars(str(root))))
     candidates: set[Path] = set()
+    reservoir_reference = legacy_source_value(section, source, "reservoir_reference_file")
+    if reservoir_reference:
+        candidates.add(Path(reservoir_reference))
 
     if fulllist:
         list_path = Path(os.path.expanduser(os.path.expandvars(str(fulllist))))

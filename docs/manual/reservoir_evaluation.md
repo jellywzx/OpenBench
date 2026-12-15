@@ -86,3 +86,19 @@ CF 填充值和 CoLM 的 -1e36 作为缺测，不填零。缺月、无效/重复
 使用已有的站点 NetCDF、指标 CSV 和项目清单。`reservoir_matching/<项目>_<参考源>_<模拟>.json` 记录源文件签名、共同/选定 ID、未匹配观测和全缺测水库。匹配集合及全部模拟源签名参与缓存判定；仅重绘模式从运行记录和项目站点清单恢复，不要求原始数据仍在线。
 
 原 DLB 外部转换脚本可继续使用。新接入不会补足观测覆盖；例如 ResOpsUS 没有 Amazon 区域观测时，仍无法得到该区域水库观测评估。
+
+## 合并 ResOpsUS 日参考文件
+
+原生 CoLM 水库向量也支持上游参考源 `OpenBench_ResOpsUS_Inflow_Daily` 和
+`OpenBench_ResOpsUS_Outflow_Daily`，分别读取 `OpenBench_ResOpsUS_Daily_full.nc`
+中的 `Dam_Inflow` 与 `Dam_Outflow`。在 `reference.overrides` 中设置对应来源的
+`root_dir` 为文件所在目录即可，无需额外的逐站观测清单。
+
+原生水库路径使用文件的 `resops_grand_id(station)` 与模拟的
+`resv_GRAND_ID(reservoir)` 精确匹配，并验证 `station_id` 与 GRanD ID 一致；
+不使用 CaMA 网格分配、最近邻或上游面积阈值。区域和流域掩膜仍有效。
+普通经纬度网格模拟继续使用上游原来的河网匹配流程。
+
+参考数据使用已完成 QC 的科学变量及源日历日期，不读取 `raw_mean` 作为观测，
+不额外偏移一天。参考文件签名参与缓存失效判断；仅重绘可恢复已保存的匹配信息。
+该合并文件不包含储量，`Dam_Water_Storage` 继续使用旧 `ResOpsUS` 逐站来源。

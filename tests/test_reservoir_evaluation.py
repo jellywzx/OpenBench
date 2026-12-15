@@ -446,3 +446,85 @@ def test_yaml_null_filename_suffix_is_an_empty_suffix(tmp_path, monkeypatch):
     cfg.simulation["Sim0"].variables = {"Dam_Inflow": {"prefix": "case_hist_unitcat_", "suffix": None}}
     main, refs, sims = build_legacy_namelists(cfg)
     assert runtime(cfg, main, refs, sims).stn_list.ID.tolist() == ["101", "202"]
+
+
+@pytest.mark.parametrize("item", ["Dam_Inflow", "Dam_Outflow"])
+def test_consolidated_reference_matches_native_vectors_and_restores(tmp_path, monkeypatch, item):
+    import shutil
+
+    import openbench.core.evaluation as evaluation
+    from openbench.data.reservoir import MERGED_REFERENCES
+    from openbench.runner.hashing import input_file_signature
+    from openbench.runner.local import run_evaluation
+
+    cfg = fixture(tmp_path, monkeypatch, item, monthly=False)
+    reference = MERGED_REFERENCES[item]
+    directory = tmp_path / "merged"
+    directory.mkdir()
+    observed = BINDINGS[item][1]
+    arrays = []
+    for station in (101, 202, 303, 404):
+        with xr.open_dataset(tmp_path / "ref" / f"{station}.nc") as ds:
+            arrays.append(ds[observed].squeeze(drop=True).load().values)
+    path = directory / "OpenBench_ResOpsUS_Daily_full.nc"
+    xr.Dataset(
+        {
+            item: (("station", "time"), arrays, {"units": "m3 s-1"}),
+            "resops_grand_id": ("station", [101.0, 202.0, 303.0, 404.0]),
+            "station_id": ("station", [f"ResOpsUS_{station}" for station in (101, 202, 303, 404)]),
+            "lat": ("station", [40.0] * 4),
+            "lon": ("station", [-100.0] * 4),
+        },
+        coords={"time": pd.date_range("2001-01-01", periods=2)},
+    ).isel(station=[3, 1, 0, 2]).to_netcdf(path)
+    cfg.reference = ReferenceConfig(sources={item: reference}, overrides={reference: {"root_dir": str(directory)}})
+    main, refs, sims = build_legacy_namelists(cfg)
+    info = GeneralInfoReader(main, sims, refs, cfg.metrics, [], [], [], item, "Sim0", reference)
+    assert sorted(info.stn_list.ID.tolist()) == ["101", "202"]
+    assert info.ref_station_id_var == "resops_grand_id"
+    before = input_file_signature(refs[item], reference)
+    assert str(path) in str(before)
+    monkeypatch.setattr(evaluation, "make_plot_index_stn", lambda *args, **kwargs: None)
+    result = run_evaluation(cfg)
+    assert result["status"] == "success", result
+    output = Path(cfg.project.output_dir) / cfg.project.name
+    scores = pd.read_csv(output / "metrics" / f"{item}_stn_{reference}_Sim0_evaluations.csv")
+    np.testing.assert_allclose(scores.RMSE, 0, atol=1e-10)
+    np.testing.assert_allclose(scores.KGE, 1, atol=1e-10)
+    with path.open("ab") as stream:
+        stream.write(b" ")
+    assert input_file_signature(refs[item], reference) != before
+    shutil.rmtree(directory)
+    shutil.rmtree(tmp_path / "Sim0")
+    cfg.project.only_drawing = True
+    main, refs, sims = build_legacy_namelists(cfg)
+    restored = GeneralInfoReader(main, sims, refs, cfg.metrics, [], [], [], item, "Sim0", reference)
+    assert sorted(restored.stn_list.ID.astype(str).tolist()) == ["101", "202"]
+
+
+@pytest.mark.parametrize("failure", ["duplicate", "inconsistent", "storage"])
+def test_consolidated_reference_rejects_invalid_metadata(tmp_path, failure):
+    from openbench.data.reservoir import reservoir_reference_rows
+
+    path = tmp_path / "reference.nc"
+    ds = xr.Dataset(
+        {
+            "Dam_Inflow": (("station", "time"), [[1.0], [2.0]], {"units": "m3 s-1"}),
+            "resops_grand_id": ("station", [101.0, 101.0 if failure == "duplicate" else 202.0]),
+            "station_id": (
+                "station",
+                ["ResOpsUS_101", "ResOpsUS_999" if failure == "inconsistent" else "ResOpsUS_202"],
+            ),
+            "lat": ("station", [40.0, 41.0]),
+            "lon": ("station", [-100.0, -101.0]),
+        },
+        coords={"time": pd.date_range("2001-01-01", periods=1)},
+    )
+    ds.to_netcdf(path)
+    with pytest.raises(
+        ValueError,
+        match={"duplicate": "duplicate", "inconsistent": "inconsistent", "storage": "missing Dam_Water_Storage"}[
+            failure
+        ],
+    ):
+        reservoir_reference_rows(path, "Dam_Water_Storage" if failure == "storage" else "Dam_Inflow")

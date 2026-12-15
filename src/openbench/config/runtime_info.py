@@ -728,6 +728,13 @@ class GeneralInfoReader:
         2. Python filter file (built-in or user ~/.openbench/custom/)
         3. None → default filter
         """
+        if getattr(self, f"{self.ref_source}_reservoir_reference_file", None) and getattr(
+            self, f"{self.sim_source}_reservoir_files", None
+        ):
+            from openbench.data.reservoir import filter_merged_reservoir_reference
+
+            return filter_merged_reservoir_reference
+
         # Priority 1: station_matching config from reference catalog
         try:
             from openbench.data.registry.manager import get_registry
