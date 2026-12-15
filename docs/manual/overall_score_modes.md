@@ -38,6 +38,11 @@ requirements.
 Strict completeness is not a common mask across simulations. For paired or
 factorial analysis use the intersection of valid locations across all
 simulations (for Score HeatMap, set comparison.score_heatmap_mode to common).
+For gridded common heatmaps, the spatial component is recomputed on the shared
+paired-mean spatial domain. Overall Score then uses the configured aggregation
+mode, before intersecting the per-simulation Overall Score masks. In strict
+mode every used Overall Score location has all five finite components in
+every simulation. Individual score rows retain their own common supports.
 Report coverage alongside scores. Three-month seasonal subsets cannot support
 the twelve-month phase score. Re-evaluate when changing modes; do not just
 redraw older results. Separate project names are recommended.

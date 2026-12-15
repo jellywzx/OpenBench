@@ -138,3 +138,105 @@ def test_storage_change_reference_is_not_differenced_again(tmp_path):
     (s, o), _, _ = _grid_inputs(handler, tmp_path, item, "Obs", "A", sim_nml, ref_nml, ["nSpatialScore"])
     np.testing.assert_allclose(s.values, [[2.0, 3.0]])
     np.testing.assert_allclose(o.values, [[2.0, 3.0]])
+
+
+@pytest.mark.parametrize("reuse_components", [False, True])
+def test_common_heatmap_honors_strict_overall_mode(tmp_path, monkeypatch, reuse_components):
+    from openbench.core import _comparison_score_heatmap as module
+    from openbench.core._overall_diagnostics import NAMES
+
+    monkeypatch.setattr(module, "redraw", lambda *args: None)
+    (tmp_path / "data").mkdir()
+    (tmp_path / "scores").mkdir()
+    times = pd.date_range("2001-01-01", periods=24, freq="MS")
+    seasonal = np.tile(np.arange(12, dtype=float), 2)
+    interannual = np.repeat([0.0, 2.0], 12)
+    obs = np.arange(1.0, 6.0)[None, None, :] + (seasonal + interannual)[:, None, None]
+    # Cell 2 has no interannual variability; cell 4 is a constant zero.
+    obs[:, 0, 2] = 3.0 + seasonal
+    obs[:, 0, 4] = 0.0
+    coords = {"time": times, "lat": [0.0], "lon": np.arange(5, dtype=float)}
+    ref = xr.DataArray(obs, dims=("time", "lat", "lon"), coords=coords, name="runoff")
+    ref.to_netcdf(tmp_path / "data" / "Runoff_ref_Obs_runoff.nc")
+    a = ref.copy(deep=True)
+    b = ref.copy(deep=True)
+    # Cell 3 lacks a simulated seasonal cycle only for B.
+    b.values[:, 0, 3] = float(ref.isel(lat=0, lon=3).mean())
+    scorer = scores()
+    for sim, data in {"A": a, "B": b}.items():
+        data.to_netcdf(tmp_path / "data" / f"Runoff_sim_{sim}_runoff.nc")
+        if reuse_components:
+            for name in NAMES[:-1]:
+                getattr(scorer, name)(data, ref).rename(name).to_netcdf(
+                    tmp_path / "scores" / f"Runoff_ref_Obs_sim_{sim}_{name}.nc"
+                )
+    requested = ["Overall_Score", *NAMES[:-1]] if reuse_components else ["Overall_Score"]
+    handler = SimpleNamespace(
+        score_heatmap_mode="common",
+        weight="none",
+        _ref_data_path=lambda root, *args: root / "data" / "Runoff_ref_Obs_runoff.nc",
+    )
+    sim_nml = {
+        "general": {"Runoff_sim_source": ["A", "B"]},
+        "Runoff": {f"{sim}_{key}": value for sim in ("A", "B")
+                   for key, value in (("data_type", "grid"), ("varname", "runoff"))},
+    }
+    ref_nml = {
+        "general": {"Runoff_ref_source": "Obs"},
+        "Runoff": {"Obs_data_type": "grid", "Obs_varname": "runoff"},
+    }
+
+    def compare():
+        ScoreHeatMapComparisonMixin.scenarios_Score_HeatMap_comparison(
+            handler, tmp_path, sim_nml, ref_nml, ["Runoff"], requested, [], {}
+        )
+        with output_path(tmp_path, "Runoff", "Obs", "grid", "common").open() as handle:
+            return {(row["score_name"], row["simulation"]): row for row in csv.DictReader(handle)}
+
+    available = compare()
+    handler.overall_score_mode = "available"
+    assert compare() == available  # Default behavior is preserved.
+    handler.overall_score_mode = "strict"
+    strict = compare()
+    for sim, complete_count in (("A", 3), ("B", 2)):
+        old = available["Overall_Score", sim]
+        new = strict["Overall_Score", sim]
+        assert int(old["used_count"]) == 4
+        assert int(new["used_count"]) == int(new["common_count"]) == 2
+        assert int(new["valid_count"]) == int(new["complete_components_count"]) == complete_count
+        assert float(new["value"]) == pytest.approx(1.0)
+    if reuse_components:
+        for sim in ("A", "B"):
+            assert int(strict["nPhaseScore", sim]["used_count"]) == 3
+            assert int(strict["nIavScore", sim]["used_count"]) == 3
+            for name in NAMES[:-1]:
+                assert strict[name, sim] == available[name, sim]
+
+
+def test_common_strict_overall_is_missing_when_spatial_is_undefined(monkeypatch):
+    from openbench.core import _score_heatmap_spatial as module
+    from openbench.core._overall_diagnostics import WEIGHTS
+
+    pairs = {
+        "A": (field([1.0, 2.0, 3.0]), field([1.0, 2.0, 3.0])),
+        "B": (field([1.0, 1.0, 1.0]), field([1.0, 2.0, 3.0])),
+    }
+    components = [(field([0.5, 0.5, 0.5]), w) for w in WEIGHTS[:-1]]
+
+    def inputs(handler, root, item, ref, sim, *args):
+        return pairs[sim], xr.ones_like(pairs[sim][0]), components
+
+    monkeypatch.setattr(module, "_grid_inputs", inputs)
+    handler = SimpleNamespace(overall_score_mode="strict")
+    results, counts = module.common_grid_spatial_results(
+        handler, None, "Runoff", "Obs", ["A", "B"], {}, {}, ["Overall_Score"]
+    )
+    assert np.isnan(results["nSpatialScore"]["B"]["score"])
+    assert counts == {"A": 3, "B": 0}
+    assert all(row["used_count"] == 0 and np.isnan(row["score"]) for row in results["Overall_Score"].values())
+    handler.overall_score_mode = "available"
+    results, _ = module.common_grid_spatial_results(
+        handler, None, "Runoff", "Obs", ["A", "B"], {}, {}, ["Overall_Score"]
+    )
+    assert all(row["used_count"] == 3 for row in results["Overall_Score"].values())
+    assert results["Overall_Score"]["B"]["score"] == pytest.approx(0.5)
