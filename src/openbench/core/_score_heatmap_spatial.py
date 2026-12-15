@@ -73,11 +73,9 @@ def _grid_inputs(handler, root, item, ref, sim, sim_nml, ref_nml, requested):
     component_paths = {name: root / "scores" / f"{item}_ref_{ref}_sim_{sim}_{name}.nc" for name in component_names}
     # Only reuse components requested in this run. Overall-only runs may not
     # have them; calculate the missing terms from the same input pair instead.
-    cached = (
-        {name for name, path in component_paths.items() if name in requested and path.is_file()}
-        if need_overall
-        else set()
-    )
+    cached = set()
+    if need_overall:
+        cached = {name for name, path in component_paths.items() if name in requested and path.is_file()}
     scorer = ScoreMethods()
     with open_dataset(str(ref_path)) as ref_ds, open_dataset(str(sim_path)) as sim_ds:
         raw_ref = Convert_Type.convert_nc(select_data_array(ref_ds, ref_var, item))
@@ -108,7 +106,8 @@ def _grid_inputs(handler, root, item, ref, sim, sim_nml, ref_nml, requested):
         if s.sizes.get("time", 0) == 0:
             raise ValueError(f"No overlapping timestamps for common spatial score: {item}/{ref}/{sim}")
         if item == "Terrestrial_Water_Storage_Change":
-            s, o = s - s.shift(time=1), o - o.shift(time=1)
+            # Match Evaluation_grid: the reference already represents a change.
+            s = s - s.shift(time=1)
         s, o = validated_pair(s, o)
         fields = {
             "sim_mean": s.mean("time").transpose("lat", "lon"),
@@ -119,7 +118,8 @@ def _grid_inputs(handler, root, item, ref, sim, sim_nml, ref_nml, requested):
                 if name not in cached:
                     fields[name] = getattr(scorer, name)(s, o).transpose("lat", "lon")
         if method == "mass":
-            fields["mass_weight"] = (np.cos(np.deg2rad(raw_ref.lat)) * abs(raw_ref.mean("time"))).transpose("lat", "lon")
+            mass_weight = np.cos(np.deg2rad(raw_ref.lat)) * abs(raw_ref.mean("time"))
+            fields["mass_weight"] = mass_weight.transpose("lat", "lon")
         fields = xr.Dataset(fields).load()
     pair = (fields["sim_mean"], fields["ref_mean"])
     if method == "none":

@@ -9,7 +9,7 @@ import pytest
 import xarray as xr
 
 from openbench.core._comparison_score_heatmap import ScoreHeatMapComparisonMixin, output_path
-from openbench.core._score_heatmap_spatial import _common_spatial
+from openbench.core._score_heatmap_spatial import _common_spatial, _grid_inputs
 from openbench.core._score_heatmap_stats import summarize_scores
 from openbench.core.scores import scores
 
@@ -120,3 +120,21 @@ def test_grid_heatmap_recomputes_spatial_and_overall(tmp_path, monkeypatch):
     # Original evaluation artifacts are not rewritten.
     with xr.open_dataset(tmp_path / "scores" / "Runoff_ref_Obs_sim_A_nSpatialScore.nc") as ds:
         assert float(ds.nSpatialScore.isel(lat=0, lon=0)) < 0.1
+
+
+def test_storage_change_reference_is_not_differenced_again(tmp_path):
+    item = "Terrestrial_Water_Storage_Change"
+    data = tmp_path / "data"
+    data.mkdir()
+    coords = {"time": pd.date_range("2001-01-01", periods=3, freq="MS"), "lat": [0.0], "lon": [0.0, 1.0]}
+    for name, values, path in (
+        ("storage", [[[10.0, 20.0]], [[11.0, 22.0]], [[14.0, 26.0]]], data / f"{item}_sim_A_storage.nc"),
+        ("change", [[[9.0, 9.0]], [[1.0, 2.0]], [[3.0, 4.0]]], data / "reference.nc"),
+    ):
+        xr.DataArray(values, dims=("time", "lat", "lon"), coords=coords, name=name).to_netcdf(path)
+    handler = SimpleNamespace(weight="none", _ref_data_path=lambda root, *args: root / "data" / "reference.nc")
+    sim_nml = {item: {"A_varname": "storage"}}
+    ref_nml = {item: {"Obs_varname": "change"}}
+    (s, o), _, _ = _grid_inputs(handler, tmp_path, item, "Obs", "A", sim_nml, ref_nml, ["nSpatialScore"])
+    np.testing.assert_allclose(s.values, [[2.0, 3.0]])
+    np.testing.assert_allclose(o.values, [[2.0, 3.0]])
