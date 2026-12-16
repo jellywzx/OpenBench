@@ -227,6 +227,18 @@ class scores:
         result = xr.where(denominator > 0, numerator / denominator, np.nan)
         return result, numerator, denominator
 
+    @classmethod
+    def _aggregate_overall_components(cls, weighted_components, *, mode="available"):
+        """Aggregate the four temporal scores followed by the spatial score."""
+        has_nonspatial = sum(np.isfinite(score).astype(int) for score, _ in weighted_components[:-1]) > 0
+        result, numerator, denominator = cls._weighted_score_components(weighted_components)
+        if mode == "strict":
+            # All five positive weights (1, 2, 1, 1, 1) must be present.
+            result = (numerator / 6.0).where(denominator == 6.0)
+        elif mode != "available":
+            raise ValueError(f"Unknown Overall Score mode: {mode!r}")
+        return result.where(has_nonspatial)
+
     def _overall_nonspatial_components(self, s, o):
         """Return the four per-location Overall Score components and weights."""
         return [
@@ -257,13 +269,11 @@ class scores:
     def _overall_score_details(self, s, o):
         """Return the configured Overall Score and its already-calculated components."""
         weighted_components = self._overall_nonspatial_components(s, o)
-        has_nonspatial = sum(np.isfinite(score).astype(int) for score, _ in weighted_components) > 0
         weighted_components.append((self.nSpatialScore(s, o), 1.0))
-        result, numerator, denominator = self._weighted_score_components(weighted_components)
-        if getattr(self, "overall_score_mode", "available") == "strict":
-            # Positive weights sum to six only when all five scores are finite.
-            result = (numerator / 6.0).where(denominator == 6.0)
-        return result.where(has_nonspatial), weighted_components
+        result = self._aggregate_overall_components(
+            weighted_components, mode=getattr(self, "overall_score_mode", "available")
+        )
+        return result, weighted_components
 
     def nSeasonalityScore(self, s, o):
         """

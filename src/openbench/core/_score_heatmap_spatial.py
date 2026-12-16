@@ -156,11 +156,10 @@ def common_grid_spatial_results(handler, root, item, ref, sources, sim_nml, ref_
     if "Overall_Score" in requested:
         overall = {}
         for sim in sources:
-            temporal = components[sim]
-            has_nonspatial = sum(np.isfinite(a).astype(int) for a, _ in temporal) > 0
-            all_components = [*temporal, (spatial_fields[sim], WEIGHTS[-1])]
-            value, _, _ = ScoreMethods._weighted_score_components(all_components)
-            overall[sim] = value.where(has_nonspatial)
+            all_components = [*components[sim], (spatial_fields[sim], WEIGHTS[-1])]
+            overall[sim] = ScoreMethods._aggregate_overall_components(
+                all_components, mode=getattr(handler, "overall_score_mode", "available")
+            )
             complete = sum(np.isfinite(a).astype(int) for a, _ in all_components) == len(NAMES)
             complete_counts[sim] = int((np.isfinite(overall[sim]) & complete).sum())
         results["Overall_Score"] = summarize_scores(overall, weights, "common")
