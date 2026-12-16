@@ -7,6 +7,65 @@ import pandas as pd
 import xarray as xr
 
 from openbench.data.station_missing import StationDataUnavailable
+from openbench.util.groupby import without_flox
+
+
+def resample_time(data: xr.Dataset | xr.DataArray, freq: str, how: str) -> xr.Dataset | xr.DataArray:
+    """Reduce time with the existing OpenBench mean/sum algorithm.
+
+    Spatial dimensions are arbitrary; callers select the time frequency,
+    reduction and any additional coverage policy. This is the same
+    resampling and same-frequency optimization used by grid processing.
+    It neither interprets model-specific windows nor changes missing values
+    beyond xarray's existing reduction semantics.
+    """
+    relabeled = _relabel_single_value_periods(data, freq, how)
+    if relabeled is not None:
+        return relabeled
+    with without_flox():
+        return getattr(data.resample(time=freq), how)()
+
+
+def _relabel_single_value_periods(data: xr.Dataset | xr.DataArray, freq: str, how: str):
+    """Resample result when every period holds exactly one time step, else None.
+
+    Same-frequency inputs (e.g. daily to daily) only need the period labels;
+    reducing one value per group cost about a third of a year's regridding.
+    The result matches ``resample().mean()`` / ``.sum()``: dtype, attributes and
+    encodings come from resampling the first two steps, and a lone NaN sums to
+    0 as it does there. Gaps, repeated periods, unsorted time, coordinates along
+    time or variables without a numeric time axis take the regular path.
+    """
+    if "time" not in data.dims or data.sizes["time"] < 2:
+        return None
+    index = data.indexes.get("time")
+    if index is None or not index.is_monotonic_increasing:
+        return None
+    variables = dict(data.data_vars) if isinstance(data, xr.Dataset) else {data.name: data}
+    if any("time" not in var.dims or var.dtype.kind not in "biuf" for var in variables.values()):
+        return None
+    if any(name != "time" and "time" in coord.dims for name, coord in data.coords.items()):
+        return None
+    with without_flox():
+        counts = data["time"].resample(time=freq).count()
+        if counts.sizes["time"] != data.sizes["time"] or not bool((counts == 1).all()):
+            return None
+        probe = getattr(data.isel(time=slice(0, 2)).resample(time=freq), how)()
+    result = data.assign_coords(time=counts["time"])
+    result["time"].attrs = dict(probe["time"].attrs)
+    result["time"].encoding = dict(probe["time"].encoding)
+    if how == "sum":
+        result = result.fillna(0)
+    if isinstance(result, xr.Dataset):
+        for name in variables:
+            result[name] = result[name].transpose(*probe[name].dims).astype(probe[name].dtype, copy=False)
+            result[name].attrs = dict(probe[name].attrs)
+            result[name].encoding = dict(probe[name].encoding)
+    else:
+        result = result.astype(probe.dtype, copy=False)
+        result.encoding = dict(probe.encoding)
+    result.attrs = dict(probe.attrs)
+    return result
 
 # CF calendars that produce cftime objects when xarray decodes them.
 # `proleptic_gregorian` and `gregorian` decode to numpy.datetime64 directly.

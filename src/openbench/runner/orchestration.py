@@ -222,6 +222,10 @@ def run_evaluation_impl(
     basedir = Path(runner_cfg.basedir)
     basename = runner_cfg.basename
     output_dir = basedir / basename
+    if (output_dir / "unitcatchment_run_manifest.json").exists():
+        from openbench.runner.unitcatchment import reject_legacy_output_collision
+
+        reject_legacy_output_collision(output_dir)
     for sub in ["data", "metrics", "scores", "figures", "comparisons", "reports", "scratch", "tmp"]:
         (output_dir / sub).mkdir(parents=True, exist_ok=True)
 

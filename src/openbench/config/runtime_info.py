@@ -277,6 +277,8 @@ class GeneralInfoReader:
         # loader would correctly reject.
         valid_types = ["grid", "stn"]
         for data_type in [self.ref_data_type, self.sim_data_type]:
+            if str(data_type).strip().lower() == "unitcatchment":
+                raise ValueError("Unitcatchment is preview-only; legacy runtime_info cannot process it")
             if data_type not in valid_types:
                 logging.warning(f"Unknown data type: {data_type}. Valid types: {valid_types}")
 

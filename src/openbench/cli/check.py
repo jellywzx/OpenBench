@@ -1145,15 +1145,38 @@ def check(config, comparison_only=False, strict_reference=False, variables=()):
     """Validate config and check data files for every required evaluation year."""
     from openbench.cli.run import _expand_config_paths
     from openbench.config import ConfigError, load_config
+    from openbench.config.loader import has_unitcatchment_config
 
     try:
-        cfg = load_config(config)
+        cfg = load_config(config, allow_unitcatchment_preview=True)
     except ConfigError as e:
         click.secho(f"✗ Config error: {e}", fg="red", bold=True)
         raise SystemExit(1) from e
     _expand_config_paths(cfg)
     if variables:
         cfg.evaluation.variables = resolve_variable_filters(variables, cfg.evaluation.variables)
+
+    if has_unitcatchment_config(cfg):
+        from openbench.runner.unitcatchment import preflight_unitcatchment
+
+        if strict_reference:
+            raise click.ClickException("Unitcatchment explicit reference bindings do not support --strict-reference")
+        try:
+            result = preflight_unitcatchment(cfg, comparison_only=comparison_only)
+        except (ConfigError, ValueError, OSError, KeyError) as exc:
+            raise click.ClickException(f"Unitcatchment: {exc}") from exc
+        click.secho("Unitcatchment metadata validation passed (no scoring)", fg="green", bold=True)
+        for task in result["tasks"]:
+            click.echo(
+                f"  {task['simulation']} / {task['reference']}: "
+                f"{task['verified_history_windows']} history windows, {task['verified_months']} months"
+            )
+        click.echo("  Full data-value and physical-support checks are not established by this command.")
+        return
+
+    legacy_output = Path(cfg.project.output_dir) / cfg.project.name
+    if (legacy_output / "unitcatchment_run_manifest.json").exists():
+        raise click.ClickException("Use a separate Grid/Station project name; this is a Unitcatchment project")
 
     click.secho("Config validation:", bold=True)
     click.secho("  ✓ YAML syntax valid", fg="green")
